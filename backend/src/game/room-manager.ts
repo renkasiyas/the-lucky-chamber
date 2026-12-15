@@ -638,7 +638,7 @@ export class RoomManager {
     if (!this.runningLoops.has(roomId)) this.onRoomCompleted?.(roomId)
   }
 
-  /** After a restart: the pot closed, but the server stopped before the room heard about it. */
+  /** The pot closed, but the room has not recorded it: the server stopped, or its loop ended early. */
   private replayCovenantResult(roomId: string, result: NonNullable<CovenantState['result']>): void {
     const state = store.getRoom(roomId)?.state
     if (state === RoomState.SETTLED || state === RoomState.ABORTED) return
@@ -813,6 +813,9 @@ export class RoomManager {
       else await this.runCustodialLoop(roomId)
     } finally {
       this.runningLoops.delete(roomId)
+      // The pot can close while a loop is still waiting; make sure the room hears about it.
+      const ended = this.covenant ? sqliteGameStore.find(roomId)?.result : null
+      if (ended) this.replayCovenantResult(roomId, ended)
     }
   }
 
@@ -829,7 +832,7 @@ export class RoomManager {
       if (room.rounds.some((r) => r.died)) break
       const shooter = room.seats.find((s) => s.index === shooterSeat(seats, roundIndex + 1))!
       games.beginRound(roomId, roundIndex + 1)
-      await this.waitForTrigger(roomId, shooter, roundIndex, {
+      if (games.missedRound(roomId) !== roundIndex + 1) await this.waitForTrigger(roomId, shooter, roundIndex, {
         blockHash: '', serverSeed: '', clientSeeds: [], chambers: [],
       }, roundIndex + 1)
       const shot = await games.fire(roomId, roundIndex + 1)
@@ -1337,6 +1340,8 @@ export class RoomManager {
       logger.warn('Room kept open: its covenant pot is funded', { roomId, state: room.state })
       return
     }
+
+    if (this.covenant && room.state === RoomState.SETTLED) return // the survivors were already paid
 
     room.state = RoomState.ABORTED
     store.updateRoom(roomId, room)

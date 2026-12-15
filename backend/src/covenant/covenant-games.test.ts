@@ -14,7 +14,7 @@ import { createRequire } from 'module'
 import { kaspaChain, type Chain, type Coin, type TxSpec } from './chain.js'
 import type { GameStore } from './game-store.js'
 import { addressFromP2sh } from '../../../shared/covenant/address.js'
-import { ANSWER_WINDOW, SECRET_BYTES, answerSpend, buildPot, hashesOf, numberOf, type Pot, type Spend } from '../../../shared/covenant/pot.js'
+import { ANSWER_WINDOW, SECRET_BYTES, answerSpend, buildPot, hashesOf, missedSpend, numberOf, type Pot, type Spend } from '../../../shared/covenant/pot.js'
 import { STEP_FEE, seatInput } from '../../../shared/covenant/amounts.js'
 import {
   findStakes, joinTransaction, keepNumbers, nextAction, potIsFunded, rejectTerms, restTransaction, stepIn, watchedAddresses,
@@ -267,6 +267,49 @@ describe('covenant games', () => {
     await games.settle('room')
     expect(closed).toMatchObject([{ kind: 'resolve' }])
     expect((await balance(players[0].address)) + (await balance(players[1].address))).toBe(pot.survivorAmount)
+  })
+
+  it('disproves a false report made by another player about a shot that was taken', async () => {
+    const { games, players, pot } = await clickFirst(service, 2)
+    const report = async () => {
+      const [coin] = await coinsOf(pot)
+      await broadcast(coin, missedSpend(pot, { at: 'pot', answered: 0 }, coin.amount, 1, games.state('room')!.open))
+    }
+    games.beginRound('room', 2)
+    await report()
+    chain.daa += ANSWER_WINDOW + 1
+    await games.tick()
+    const [back] = await coinsOf(pot)
+    expect(findStakes(pot, players[0].record.potTxid!, [back])!.place).toEqual({ at: 'pot', answered: 1 })
+    expect(closed).toEqual([])
+    await playToDeath(games, players, 2)
+    await games.settle('room')
+    expect(closed).toMatchObject([{ kind: 'resolve' }])
+  })
+
+  it('still pays by outcome when the false report comes after the fatal shot', async () => {
+    const { games, players, pot } = await clickFirst(service, 2)
+    const death = await playToDeath(games, players, 2)
+    const [coin] = await coinsOf(pot)
+    await broadcast(coin, missedSpend(pot, { at: 'pot', answered: 0 }, coin.amount, 1, games.state('room')!.open))
+    expect(await games.settle('room')).toBeNull() // answers first
+    await games.tick()
+    expect(closed).toMatchObject([{ kind: 'resolve' }])
+    expect(await balance(players[(death - 1) % 2].address)).toBe(0n)
+    expect(await balance(players[death % 2].address)).toBe(pot.survivorAmount)
+  })
+
+  it('does not pay out on a report about a shooter it has not missed', async () => {
+    const { games, players, pot } = await clickFirst(service, 2)
+    games.beginRound('room', 2)
+    const [coin] = await coinsOf(pot)
+    await broadcast(coin, missedSpend(pot, { at: 'pot', answered: 0 }, coin.amount, 2, games.state('room')!.open))
+    chain.daa += ANSWER_WINDOW + 1
+    await games.tick()
+    expect(closed).toEqual([])
+    expect((await playRound(games, players, 2))).not.toBeNull()
+    await games.tick()
+    expect((await coinsOf(pot))[0].address).toBe(pot.pots[2].address)
   })
 
   it('refunds after the deadline even when an answered shot cannot be read', async () => {

@@ -6,7 +6,7 @@ import { logger } from '../utils/logger.js'
 import type { Chain, Coin, TxSpec } from './chain.js'
 import type { GameStore } from './game-store.js'
 import {
-  ANSWER_WINDOW, DRAWS, ROUNDS, SECRET_BYTES, allOpened, buildPot, callOffSpend, deathRound, hashesOf, isHashList, matches,
+  ANSWER_WINDOW, DRAWS, ROUNDS, SECRET_BYTES, allOpened, answerSpend, buildPot, callOffSpend, deathRound, hashesOf, isHashList, matches,
   missedSpend, numberOf, payoutSpend, refundSpend, resolveSpend, shooterSeat, shotFromAnswer,
   type OpenNumbers, type Place, type Pot, type PotTerms, type Spend,
 } from '../../../shared/covenant/pot.js'
@@ -281,6 +281,11 @@ export class CovenantGames {
     }
   }
 
+  /** The round whose shooter was already reported gone; there is no trigger left to wait for. */
+  missedRound(roomId: string): number | null {
+    return this.games.get(roomId)?.missed ?? null
+  }
+
   potOf(roomId: string): Pot | null {
     const game = this.games.get(roomId) ?? this.store.find(roomId)
     return game?.terms ? this.pot(game) : null
@@ -290,6 +295,7 @@ export class CovenantGames {
   async settle(roomId: string): Promise<string | null> {
     const game = this.games.get(roomId)
     if (!game) return this.store.find(roomId)?.result?.txid ?? null
+    game.decidedAt = 0 // results were shown, so the watcher may retry at once
     if (!game.result) await this.exclusive(game, () => this.advancePot(game))
     return game.result?.txid ?? null
   }
@@ -337,7 +343,7 @@ export class CovenantGames {
     }
     if (game.result && Date.now() - (game.settlementSentAt ?? 0) < SETTLE_RETRY_MS) return
     // The room settles a decided game itself once the last shot was shown; this is the fallback.
-    if (!game.result && game.decidedAt !== null && Date.now() - game.decidedAt < SETTLE_FALLBACK_MS) return
+    if (stakes.place.at === 'pot' && !game.result && game.decidedAt !== null && Date.now() - game.decidedAt < SETTLE_FALLBACK_MS) return
     await this.advancePot(game, stakes)
   }
 
@@ -378,7 +384,8 @@ export class CovenantGames {
     const pot = this.pot(game)
     const at = async (address: string) => (await this.chain.coins(address)).map((c) => ({ ...c, address }))
     const start = findStakes(pot, game.joinId!, await at(pot.pots[0].address))
-    if (start || game.missed === null && !game.attempt) return start
+    if (start) return start
+    // Anyone can report a missed shot, not only this server, so look everywhere the script can move the stakes.
     return findStakes(pot, game.joinId!, (await Promise.all(watchedAddresses(pot).map(at))).flat())
   }
 
@@ -411,7 +418,7 @@ export class CovenantGames {
       return this.willRetry(game, err, spend.entry)
     }
     logger.info('Covenant pot moved', { roomId: game.roomId, entry: spend.entry, txid })
-    if (spend.entry.startsWith('missed')) return
+    if (spend.entry.startsWith('missed') || spend.entry === 'answer') return
     const firstSend = game.result === null
     game.result = { kind, txid }
     game.stage = 'closed'
@@ -423,6 +430,10 @@ export class CovenantGames {
   private nextSpend(game: CovenantGame, place: Place, coin: Coin, daa: number): { kind: ResultKind; spend: Spend } | null {
     const pot = this.pot(game)
     if (place.at === 'missed') {
+      // Anyone can make this report. Disprove it if the shot was taken, and only confirm it if this server saw the miss.
+      const shot = game.open.shots[place.round - 1]
+      if (shot) return { kind: 'missed', spend: answerSpend(pot, place.round, coin.amount, shot) }
+      if (game.missed !== place.round) return null
       return daa - coin.blockDaaScore > ANSWER_WINDOW ? { kind: 'missed', spend: payoutSpend(pot, place.round, coin.amount) } : null
     }
     if (deathRound(game.open) !== null) return { kind: 'resolve', spend: resolveSpend(pot, place, coin.amount, game.open) }

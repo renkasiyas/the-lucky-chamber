@@ -34,6 +34,9 @@ interface Options {
 const SYNC_MS = 5000
 const RESEND_MS = 15_000
 const WATCH_MS = 10_000
+const REQUEST_MS = 8_000
+/** A reload takes less than this; a longer break means the player was away. */
+const RELOAD_MS = 20_000
 /** Browsers slow timers in background tabs to once a minute; a longer gap means this player was away. */
 const AWAY_MS = 75_000
 /** Failing to reach the network for this long also means away; a single failed request does not. */
@@ -76,9 +79,26 @@ export function acceptOffer(roomId: string, address: string, offer: Offer): Play
   return record
 }
 
+function timeout(): AbortSignal {
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), REQUEST_MS)
+  return controller.signal
+}
+
+// Remembered for this tab, so reloading the page does not count as leaving.
+const presenceKey = (roomId: string) => `lucky-online:${roomId}`
+function resumePresence(roomId: string): number {
+  const last = JSON.parse(sessionStorage.getItem(presenceKey(roomId)) ?? 'null') as { since: number; seen: number } | null
+  return last && Date.now() - last.seen < RELOAD_MS ? last.since : Date.now()
+}
+function savePresence(roomId: string, since: number | null): void {
+  if (since === null) sessionStorage.removeItem(presenceKey(roomId))
+  else sessionStorage.setItem(presenceKey(roomId), JSON.stringify({ since, seen: Date.now() }))
+}
+
 async function coinsAt(addresses: string[]): Promise<ChainCoin[]> {
   const response = await fetch(`${config.kaspaApi.baseUrl}/addresses/utxos`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ addresses }), cache: 'no-store',
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ addresses }), cache: 'no-store', signal: timeout(),
   })
   if (!response.ok) throw new Error('The Kaspa network check is unavailable')
   const coins = (await response.json()) as Array<{
@@ -93,11 +113,11 @@ async function coinsAt(addresses: string[]): Promise<ChainCoin[]> {
 }
 
 async function broadcast(body: ReturnType<typeof restTransaction>): Promise<void> {
-  await fetch(`${config.kaspaApi.baseUrl}/transactions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  await fetch(`${config.kaspaApi.baseUrl}/transactions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: timeout() })
 }
 
 async function independentDaaScore(): Promise<number> {
-  const response = await fetch(`${config.kaspaApi.baseUrl}/info/blockdag`, { cache: 'no-store' }).catch(() => null)
+  const response = await fetch(`${config.kaspaApi.baseUrl}/info/blockdag`, { cache: 'no-store', signal: timeout() }).catch(() => null)
   const score = response?.ok ? Number((await response.json()).virtualDaaScore) : NaN
   if (!Number.isSafeInteger(score) || score <= 0) {
     throw new Error('Could not check the pot deadlines with the Kaspa network. Nothing was signed. Try again.')
@@ -216,8 +236,11 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
   latest.current = state
   const onlineAt = useRef<number | null>(null)
   useEffect(() => {
-    onlineAt.current = Date.now()
-    const offline = () => (onlineAt.current = null)
+    onlineAt.current = resumePresence(roomId)
+    const offline = () => {
+      onlineAt.current = null
+      savePresence(roomId, null)
+    }
     const online = () => (onlineAt.current ??= Date.now())
     window.addEventListener('offline', offline)
     window.addEventListener('online', online)
@@ -225,12 +248,12 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', online)
     }
-  }, [])
+  }, [roomId])
   useEffect(() => {
     if (!enabled || !address) return
     let decidedSince: number | null = null
     let lastTick = Date.now()
-    let lastReached = Date.now()
+    let lastReached: number | null = null
     let gone = 0
     let checking = false
     let seen: OpenNumbers = { openings: [], house: [], shots: [] }
@@ -240,11 +263,13 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
       const record = loadRecord(roomId, address)
       if (checking || !record?.terms || !record.potTxid || gone >= GONE_CHECKS) return
       checking = true
+      lastReached ??= Date.now()
       try {
         const pot = buildPot(record.terms)
         const [coins, daaScore] = await Promise.all([coinsAt(watchedAddresses(pot)), independentDaaScore()])
-        if (Date.now() - lastReached > UNREACHABLE_MS && onlineAt.current === null) onlineAt.current = Date.now()
         lastReached = Date.now()
+        if (navigator.onLine) onlineAt.current ??= Date.now()
+        savePresence(roomId, onlineAt.current)
         gone = findStakes(pot, record.potTxid, coins) ? 0 : gone + 1
         if (latest.current) seen = keepNumbers(record.terms, seen, latest.current.open)
         if (deathRound(seen) !== null) decidedSince ??= daaScore
@@ -253,7 +278,10 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         const move = stepIn({ pot, joinId: record.potTxid, secret: record.secret, seat, open: seen }, coins, { daaScore, onlineSince, decidedSince })
         if (move) await broadcast(restTransaction(move.coin, move.spend))
       } catch {
-        if (Date.now() - lastReached > UNREACHABLE_MS) onlineAt.current = null
+        if (Date.now() - lastReached > UNREACHABLE_MS) {
+          onlineAt.current = null
+          savePresence(roomId, null)
+        }
       } finally {
         checking = false
       }

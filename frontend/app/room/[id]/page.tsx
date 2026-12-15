@@ -90,7 +90,7 @@ function MissedShot({ state, mySeat }: { state: CovenantState | null; mySeat: nu
         </p>
         <p className="text-ash text-xs text-center mt-2">
           {mine
-            ? 'Your shot did not arrive. If you were online, this page is sending it to the network now and the game goes on. If you were away, your stake goes to the survivors.'
+            ? 'Your shot did not arrive. If you were online, this page is sending it to the network now. Keep it open. If you were away, your stake goes to the survivors.'
             : 'If they were away, they lose and the survivors are paid in about 2 minutes.'}
         </p>
       </CardContent>
@@ -147,25 +147,20 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   // Stable refs for use in websocket handlers (avoids infinite re-subscribe loop)
   const fetchRoomRef = useRef<() => Promise<Room | null>>(null!)
 
+  // Leaving this page can cost a player their stake, so only a room that never loaded sends them to the lobby.
+  const roomLoaded = useRef(false)
   const fetchRoom = useCallback(async (): Promise<Room | null> => {
-    try {
-      const response = await fetch(`${config.api.baseUrl}/api/rooms/${roomId}`)
-
-      if (!response.ok) {
-        setLoading(false)
-        router.push('/lobby')
-        return null
-      }
-
-      const data = await response.json()
+    const data = await fetch(`${config.api.baseUrl}/api/rooms/${roomId}`)
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null)
+    setLoading(false)
+    if (data) {
+      roomLoaded.current = true
       setRoom(data.room)
-      setLoading(false)
       return data.room
-    } catch {
-      setLoading(false)
-      router.push('/lobby')
-      return null
     }
+    if (!roomLoaded.current) router.push('/lobby')
+    return null
   }, [roomId, router])
 
   // Keep ref in sync

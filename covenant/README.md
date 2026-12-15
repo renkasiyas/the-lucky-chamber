@@ -43,8 +43,10 @@ house's share pays for the extra steps.
 
 - The house can return every stake instead of finishing a game, by calling it off or by stopping before the
   deadline. It can never move a stake to itself.
-- A shot that clicked is not written on chain. If a player leaves after shooting and no other real player is
-  watching, a dishonest house could still report that shot as missed. Staying until the end prevents it.
+- A shot that clicked is not written on chain, so anyone can report it as missed. The server and every open browser
+  disprove that with the recorded shot. It succeeds only if, for 2 minutes, the server is down or dishonest and no
+  other honest player is watching. Staying until the end protects a player who has already shot.
+- If the public Kaspa API is unreachable from a player's browser for over 30 seconds, the browser treats them as away.
 - A reported shooter with a modified browser can still answer during the 2 minutes. It only opens the number they
   locked in before the game.
 

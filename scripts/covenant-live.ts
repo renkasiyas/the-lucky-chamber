@@ -7,7 +7,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { createRequire } from 'module'
-import { buildPot, deathRound, shooterSeat } from '../shared/covenant/pot.ts'
+import { buildPot, deathRound, missedSpend, shooterSeat } from '../shared/covenant/pot.ts'
 import { seatInput } from '../shared/covenant/amounts.ts'
 import {
   joinTransaction, nextAction, potIsFunded, rejectTerms, restTransaction, stepIn, watchedAddresses,
@@ -119,15 +119,16 @@ class Player {
   private watcher = setInterval(() => void this.watch().catch((err) => log('watch failed', err?.message)), 10_000)
   /**
    * gone: leaves once the pot is signed. unheard: online, but their shots never reach the server.
+   * liar: reports the first shot as missed once it has clicked.
    * absent: never opens their first number.
    */
-  constructor(private key: any, private role: 'plays' | 'gone' | 'unheard' | 'absent' = 'plays') {
+  constructor(private key: any, private role: 'plays' | 'gone' | 'unheard' | 'absent' | 'liar' = 'plays') {
     this.address = addressOf(key)
   }
 
   private async watch() {
     const { record, state } = this
-    if (this.role === 'gone' || this.role === 'absent' || !record?.terms || !record.potTxid || !state) return
+    if (this.role === 'gone' || this.role === 'absent' || this.role === 'liar' || !record?.terms || !record.potTxid || !state) return
     const pot = buildPot(record.terms)
     const [coins, daaScore] = await Promise.all([coinsAt(watchedAddresses(pot)), publicDaa()])
     if (deathRound(state.open) !== null) this.decidedSince ??= daaScore
@@ -140,6 +141,7 @@ class Player {
     if (reply.transactionId) this.stepped.push(`${move.spend.entry}:${reply.transactionId}`)
   }
   stepped: string[] = []
+  lied = false
 
   connect(roomId: string | null, onOpen: () => void) {
     this.ws = new WebSocket(`ws://127.0.0.1:${PORT + 1}`)
@@ -183,6 +185,13 @@ class Player {
     this.state = state
     if (this.busy) return
     this.busy = true
+    if (this.role === 'liar' && !this.lied && state.open.house.length === 2 && state.open.shots.length === 1) {
+      this.lied = true
+      const pot = buildPot(state.terms!)
+      const [coin] = await coinsAt([pot.pots[0].address])
+      const reply = (await (await post('/transactions', restTransaction(coin, missedSpend(pot, { at: 'pot', answered: 0 }, coin.amount, 1, state.open)))).json()) as any
+      log('false report sent', reply.transactionId ?? JSON.stringify(reply))
+    }
     try {
       const { roomId } = state
       this.record ??= { secret: crypto.randomBytes(192).toString('hex'), agreed: { stake: String(STAKE_KAS * 1e8), houseBps: 500, seats: state.seats.length } }
@@ -208,7 +217,7 @@ class Player {
       } else if (action.kind === 'open') {
         this.once('covenant:open', 'open', { roomId, number: action.number })
         if (this.role === 'gone') setTimeout(() => this.close(), 1000)
-      } else if (action.kind === 'shoot' && this.role === 'plays') {
+      } else if (action.kind === 'shoot' && (this.role === 'plays' || this.role === 'liar')) {
         this.once('covenant:shot', `shot${action.round}`, { roomId, round: action.round, number: action.number })
       }
     } catch (err: any) {
@@ -296,6 +305,18 @@ const scenarios: Record<string, [players: number, run: () => Promise<void>]> = {
     if (!players[0].stepped.some((s) => s.startsWith('answer'))) throw new Error('the reported player never had to answer')
     await checkPaid('framed2', state, 'resolve')
     players.forEach((p) => p.close())
+  }],
+  // A player lies about a shot that was taken. No browser helps, so the server alone has to disprove it.
+  liar2: [2, async () => {
+    for (let tries = 0; tries < 4; tries++) {
+      const players = [player('liar'), player('liar')]
+      players[0].lied = true
+      await seat(players)
+      await finish('liar2', players)
+      if (players[1].lied) return
+      log('liar2: the first shot killed, so there was nothing to lie about; again')
+      nextKey = 0
+    }
   }],
   calledOff3: [3, async () => {
     const players = [player(), player(), player('absent')]
