@@ -1,5 +1,5 @@
 // ABOUTME: The Lucky Chamber pot contract: SilverScript generator, payout table and a reference outcome oracle.
-// ABOUTME: See docs/covenant-v2.md for the protocol. Nothing here holds keys or touches the network.
+// ABOUTME: See covenant/README.md for the protocol. Nothing here holds keys or touches the network.
 
 use kaspa_txscript::script_builder::ScriptBuilder;
 use sha2::{Digest, Sha256};

@@ -20,6 +20,14 @@ export const config = {
     covenant: process.env.NEXT_PUBLIC_COVENANT_DEPOSITS === 'true',
   },
 
+  // A public Kaspa API, independent of our server, used to check pot deadlines before signing.
+  kaspaApi: {
+    baseUrl:
+      process.env.NEXT_PUBLIC_KASPA_API_URL ||
+      ((process.env.NEXT_PUBLIC_NETWORK || 'mainnet') === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'),
+  },
+  network: process.env.NEXT_PUBLIC_NETWORK || 'mainnet',
+
   // Wallet polling intervals
   wallet: {
     balanceRefreshInterval: 10000, // 10 seconds

@@ -53,18 +53,15 @@ export const gameTimings = {
   pullTimeoutMs: getEnvNumber('PULL_TIMEOUT_MS', 30000), // 30 seconds
 }
 
-// Covenant (non-custodial) custody params (KSNV-158). When covenantEnabled, the pot is held by an
-// L1 P2SH covenant instead of the server; settlement is a signature-free, script-forced tx. The
-// custodial path stays the default (flag off). Fee/D1/D2 are the baked covenant constants proven on
-// TN10: the settle FEE must exceed ~12.18M sompi transient-mass floor or the pot strands (see spec §6).
+// Covenant pots: each game's stakes sit in an L1 script that can only pay the players' real outcome, so
+// the server never holds them. Delays are in DAA score, which advances by 10 per second.
 export const covenant = {
   enabled: getEnvBoolean('COVENANT_ENABLED', false),
-  feeSompi: BigInt(getEnvNumber('COVENANT_FEE_SOMPI', 13_000_000)), // baked settle fee (> ~12.18M floor)
-  fundFeeSompi: BigInt(getEnvNumber('COVENANT_FUND_FEE_SOMPI', 1_000_000)), // join-tx fee, split across N inputs
-  d1: getEnvNumber('COVENANT_D1', 1000), // FORFEIT deadline (DAA past lock)
-  d2: getEnvNumber('COVENANT_D2', 37000), // REFUND deadline (DAA past lock)
-  // Prebuilt Rust emitter shipped in the image; overrides game-service's relative fallback.
-  harnessBin: process.env.LC_HARNESS_BIN || '',
+  forfeitDelayDaa: getEnvNumber('COVENANT_FORFEIT_DELAY_DAA', 9_000), // 15 min: close without a missing player
+  refundDelayDaa: getEnvNumber('COVENANT_REFUND_DELAY_DAA', 45_000), // 75 min: anyone may refund everyone
+  potDepthDaa: getEnvNumber('COVENANT_POT_DEPTH_DAA', 50), // 5 s: wait after the pot is seen before playing
+  lobbyTimeoutSeconds: getEnvNumber('COVENANT_LOBBY_TIMEOUT_SECONDS', 900),
+  fundingTimeoutSeconds: getEnvNumber('COVENANT_FUNDING_TIMEOUT_SECONDS', 180),
 }
 
 export const config: Config & { botsEnabled: boolean; covenantEnabled: boolean } = {

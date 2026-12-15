@@ -22,9 +22,12 @@ import { walletManager } from '../crypto/wallet.js'
 import { RNGSystem } from '../crypto/rng.js'
 import { kaspaClient } from '../crypto/kaspa-client.js'
 import { knsClient } from '../crypto/kns-client.js'
-import { config, gameTimings } from '../config.js'
-import { covenantOrchestrator } from '../covenant/orchestrator.js'
-import { commit as covenantCommit } from '../covenant/game-service.js'
+import { config, covenant, gameTimings } from '../config.js'
+import { CovenantGames } from '../covenant/covenant-games.js'
+import { kaspaChain } from '../covenant/chain.js'
+import { sqliteGameStore } from '../covenant/game-store.js'
+import { COVENANT_STATE, type CovenantState } from '../../../shared/covenant/protocol.js'
+import { shooterSeat } from '../../../shared/covenant/pot.js'
 import type { WSServer } from '../ws/websocket-server.js'
 import { logger, logRoomEvent, logUserAction } from '../utils/logger.js'
 
@@ -66,8 +69,29 @@ export class RoomManager {
   private pendingPayouts: Map<string, PendingPayoutState> = new Map() // roomId -> pending payout state
   private depositLocks: Set<string> = new Set() // roomId:seatIndex -> prevents concurrent confirmDeposit
   private refundInProgress: Set<string> = new Set() // roomId -> prevents concurrent refund attempts
-  private covenantFundingStarted: Set<string> = new Set() // roomId -> covenant funding coordinator kicked off
-  private covenantJoinBroadcast: Set<string> = new Set() // roomId -> covenant join tx broadcast (guards double-send)
+  private runningLoops: Set<string> = new Set() // roomId -> a game loop is live in this process
+  private covenantGames: CovenantGames | null = null
+
+  /** Covenant games, created on first use. Null in custodial mode. */
+  get covenant(): CovenantGames | null {
+    if (!config.covenantEnabled) return null
+    this.covenantGames ??= new CovenantGames(
+      kaspaChain,
+      sqliteGameStore,
+      {
+        network: config.network,
+        houseAddress: config.treasuryAddress,
+        forfeitDelay: covenant.forfeitDelayDaa,
+        refundDelay: covenant.refundDelayDaa,
+      },
+      {
+        changed: (roomId, state) => this.wsServer?.broadcastToRoom(roomId, COVENANT_STATE, state),
+        funded: (roomId, joinTxid) => this.handleCovenantFunded(roomId, joinTxid),
+        closed: (roomId, result) => this.handleCovenantClosed(roomId, result),
+      }
+    )
+    return this.covenantGames
+  }
 
   /**
    * Set callback for when a room is completed (settled or aborted)
@@ -218,6 +242,10 @@ export class RoomManager {
     let minPlayers: number
     let timeoutSeconds: number
 
+    if (config.covenantEnabled && mode !== GameMode.REGULAR) {
+      throw new Error('Only regular games can be played with a covenant pot')
+    }
+
     if (mode === GameMode.REGULAR) {
       if (!customSeatPrice) {
         throw new Error('Regular mode requires custom seat price')
@@ -226,7 +254,8 @@ export class RoomManager {
       const count = playerCount ?? GameConfig.REGULAR.MAX_PLAYERS
       maxPlayers = count
       minPlayers = count
-      timeoutSeconds = GameConfig.REGULAR.TIMEOUT_SECONDS
+      // Covenant rooms take no money until everyone is seated, so they can wait longer for players.
+      timeoutSeconds = config.covenantEnabled ? covenant.lobbyTimeoutSeconds : GameConfig.REGULAR.TIMEOUT_SECONDS
     } else {
       seatPrice = GameConfig.EXTREME.SEAT_PRICE_KAS
       maxPlayers = GameConfig.EXTREME.MAX_PLAYERS
@@ -336,8 +365,7 @@ export class RoomManager {
     // Fetch KNS profile asynchronously (don't block join)
     this.fetchKnsProfile(roomId, seatIndex, walletAddress)
 
-    // Covenant mode: once the roster is full, kick off the non-custodial funding coordinator
-    // (emit artifact -> prep -> assemble join -> sign -> broadcast). Idempotent; no-op in custodial mode.
+    // Covenant mode: once the roster is full, start collecting commitments and entry coins.
     if (config.covenantEnabled) {
       const filled = store.getRoom(roomId)
       if (filled && filled.seats.length === filled.maxPlayers) {
@@ -417,6 +445,11 @@ export class RoomManager {
       // FUNDING: deposits may be in flight, abort room and refund everyone
       logUserAction('Player left during FUNDING, aborting room', walletAddress, { roomId })
       await this.abortRoom(roomId)
+      return
+    }
+
+    if (room.state === RoomState.PLAYING && this.covenant) {
+      // Leaving cannot change a covenant game: the player's seat is settled by their reveals.
       return
     }
 
@@ -532,198 +565,90 @@ export class RoomManager {
     logRoomEvent('Client seed submitted', roomId, { seatIndex: seat.index, walletAddress })
   }
 
-  // ─────────────────────────────── Covenant (non-custodial) funding ───────────────────────────────
-  // Replaces per-seat custodial deposits with a single atomic ANYONECANPAY join into an L1 P2SH pot.
-  // Until the join tx broadcasts, no money has moved — so an aborted pre-join room needs no refunds.
-  // Bots sign server-side (fund_sign); humans sign in-browser (Kasware signPskt 0x81) via WS round-trip.
+  // ─────────────────────────────── Covenant (non-custodial) pot ───────────────────────────────
 
-  private isBotSeat(walletAddress: string | null): boolean {
-    if (!walletAddress) return false
+  private botIdOf(walletAddress: string): string | null {
     const botManager = (global as any).botManager
-    return botManager?.isBot?.(walletAddress) ?? false
+    return botManager?.isBot?.(walletAddress) ? botManager.getBotId(walletAddress) : null
   }
 
-  /** Kicked off once the roster is full. Registers bots, preps their exact-value UTXOs, and asks any
-   *  human seats to reveal + prep + sign. Idempotent per room. */
+  /** Starts funding once the roster is full. Idempotent per room. */
   async startCovenantFunding(roomId: string): Promise<void> {
-    if (!config.covenantEnabled) return
-    if (this.covenantFundingStarted.has(roomId)) return
+    const games = this.covenant
+    if (!games || games.has(roomId)) return
     const room = store.getRoom(roomId)
-    if (!room || room.state !== RoomState.FUNDING) return
-    if (room.seats.length !== room.maxPlayers) return
-    this.covenantFundingStarted.add(roomId)
+    if (!room || room.state !== RoomState.FUNDING || room.seats.length !== room.maxPlayers) return
+
+    store.updateRoom(roomId, { expiresAt: Date.now() + covenant.fundingTimeoutSeconds * 1000 })
     logRoomEvent('Covenant funding started', roomId, { seats: room.seats.length, seatPrice: room.seatPrice })
-
-    const botManager = (global as any).botManager
-    const stakeSompi = BigInt(Math.floor(room.seatPrice * SOMPI_PER_KAS))
-    covenantOrchestrator.initGame(roomId, stakeSompi)
-
-    // Register bot seats (server holds their 192B secrets + signing keys). Humans register at submit.
-    const humanSeats: Seat[] = []
-    const botSeats: Seat[] = []
-    for (const seat of room.seats) {
-      if (!seat.walletAddress) continue
-      if (this.isBotSeat(seat.walletAddress)) {
-        const botId = botManager?.getBotId?.(seat.walletAddress)
-        if (!botId) throw new Error(`no botId for ${seat.walletAddress}`)
-        await covenantOrchestrator.addBotSeat(roomId, seat.index, botId)
-        botSeats.push(seat)
-      } else {
-        humanSeats.push(seat)
-      }
-    }
-
-    // Prep each bot's exact-value UTXO (self-send split), then ask humans to fund.
-    await Promise.all(botSeats.map((s) => covenantOrchestrator.prepBotUtxo(roomId, s.index)))
-    const cov = covenantOrchestrator.get(roomId)!
-    for (const seat of humanSeats) {
-      this.wsServer?.broadcastToRoom(roomId, 'covenant:funding_start', {
-        roomId,
-        seatIndex: seat.index,
-        walletAddress: seat.walletAddress,
-        perInput: cov.perInput.toString(),
-      })
-    }
-
-    // Give bot prep UTXOs time to be accepted, then advance (covers the all-bot case; human submits
-    // will also drive advance as they arrive).
-    setTimeout(() => {
-      this.advanceCovenantFunding(roomId).catch((err) =>
-        logger.error('advanceCovenantFunding (post-prep) failed', { roomId, error: err?.message || String(err) })
-      )
-    }, 14000)
-  }
-
-  /** A human revealed their secret + prepped their UTXO. Register + reveal, locate the prepped UTXO, advance. */
-  async handleCovenantSubmit(
-    roomId: string,
-    walletAddress: string,
-    secretHex: string,
-    publicKeyHex: string
-  ): Promise<void> {
-    const room = store.getRoom(roomId)
-    if (!room) throw new Error('Room not found')
-    const seat = room.seats.find((s) => s.walletAddress === walletAddress)
-    if (!seat) throw new Error('Seat not found for wallet')
-
-    await covenantOrchestrator.addHumanSeat(roomId, seat.index, walletAddress, publicKeyHex, covenantCommit(secretHex))
-    covenantOrchestrator.revealHumanSecret(roomId, seat.index, secretHex)
-
-    // The client prepped an exact-value UTXO just before submitting; find it (retry — it may not be
-    // queryable immediately after broadcast).
-    let found = false
-    for (let i = 0; i < 10 && !found; i++) {
-      found = await covenantOrchestrator.findHumanPreppedUtxo(roomId, seat.index)
-      if (!found) await new Promise((r) => setTimeout(r, 3000))
-    }
-    if (!found) {
-      this.wsServer?.broadcastToRoom(roomId, 'covenant:error', {
-        roomId,
-        seatIndex: seat.index,
-        walletAddress,
-        message: 'prepped funding UTXO not found — try again',
-      })
-      return
-    }
-    await this.advanceCovenantFunding(roomId)
-  }
-
-  /** Client asks to begin covenant funding for its seat (pull-based, robust to the funding_start race
-   *  on queue-matched rooms). Ensures the coordinator is running, then replies with the per-seat funding
-   *  amount so the client can prep an exact-value UTXO and reveal + sign. */
-  async requestCovenantFunding(roomId: string, walletAddress: string): Promise<void> {
-    await this.startCovenantFunding(roomId)
-    const cov = covenantOrchestrator.get(roomId)
-    const room = store.getRoom(roomId)
-    const seat = room?.seats.find((s) => s.walletAddress === walletAddress)
-    if (cov && seat && !this.isBotSeat(walletAddress)) {
-      this.wsServer?.broadcastToRoom(roomId, 'covenant:funding_start', {
-        roomId,
-        seatIndex: seat.index,
-        walletAddress,
-        perInput: cov.perInput.toString(),
-      })
-    }
-  }
-
-  /** A human returned their 0x81-signed join input. Record it and advance. */
-  async handleCovenantSignResult(roomId: string, walletAddress: string, scriptSigHex: string): Promise<void> {
-    const room = store.getRoom(roomId)
-    if (!room) throw new Error('Room not found')
-    const seat = room.seats.find((s) => s.walletAddress === walletAddress)
-    if (!seat) throw new Error('Seat not found for wallet')
-    covenantOrchestrator.submitHumanSignedInput(roomId, seat.index, scriptSigHex)
-    await this.advanceCovenantFunding(roomId)
-  }
-
-  /** State driver for covenant funding: emit -> assemble -> sign -> broadcast join -> lock. Idempotent;
-   *  returns early (waits) whenever a precondition isn't met yet. */
-  private async advanceCovenantFunding(roomId: string): Promise<void> {
-    if (this.covenantJoinBroadcast.has(roomId)) return
-    const room = store.getRoom(roomId)
-    if (!room || room.state !== RoomState.FUNDING) return
-    const cov = covenantOrchestrator.get(roomId)
-    if (!cov) return
-
-    // 1. every seat registered with a secret (bots always; humans after reveal)
-    if (!covenantOrchestrator.readyToEmit(roomId)) return
-
-    // 2. every human seat's prepped UTXO located (bots prepped in startCovenantFunding)
-    for (const cseat of cov.seats) {
-      if (!cseat.isBot && !cseat.prepped) {
-        const ok = await covenantOrchestrator.findHumanPreppedUtxo(roomId, cseat.seatIndex)
-        if (!ok) return
-      }
-    }
-    if (cov.seats.some((s) => !s.prepped)) return
-
-    // 3. emit the artifact + assemble the join; ask humans to sign
-    if (!cov.artifact) {
-      await covenantOrchestrator.prepareAndEmit(roomId)
-      const { txJsonString, humanSeatIndexes } = await covenantOrchestrator.assembleJoinForSigning(roomId)
-      for (const si of humanSeatIndexes) {
-        const seat = room.seats.find((s) => s.index === si)
-        this.wsServer?.broadcastToRoom(roomId, 'covenant:sign', {
-          roomId,
-          seatIndex: si,
-          walletAddress: seat?.walletAddress,
-          txJsonString,
-          inputIndex: si,
-          sighashType: 129,
-        })
-      }
-      if (humanSeatIndexes.length > 0) return // wait for sign results
-    }
-
-    // 4. all inputs signed (bots via fund_sign now; humans already returned theirs)
-    if (cov.seats.some((s) => s.isBot && !s.signedScriptSigHex)) {
-      covenantOrchestrator.signBotInputs(roomId)
-    }
-    if (cov.seats.some((s) => !s.signedScriptSigHex)) return
-
-    // 5. broadcast the atomic join; on success mark all seats confirmed and lock
-    this.covenantJoinBroadcast.add(roomId)
     try {
-      const joinTxid = await covenantOrchestrator.broadcastJoin(roomId)
-      logRoomEvent('Covenant join broadcast', roomId, { joinTxid, potAddress: cov.potAddress })
-      for (const seat of room.seats) {
-        store.updateSeat(roomId, seat.index, {
-          confirmed: true,
-          confirmedAt: Date.now(),
-          depositTxId: joinTxid,
-          amount: room.seatPrice,
-        })
-      }
-      const updated = store.getRoom(roomId)
-      if (updated && this.wsServer) {
-        this.wsServer.broadcastToRoom(roomId, WSEvent.ROOM_UPDATE, { room: updated })
-      }
-      this.checkAndLockRoom(roomId)
+      await games.start({
+        id: roomId,
+        stake: BigInt(Math.round(room.seatPrice * SOMPI_PER_KAS)),
+        houseBps: Math.round(room.houseCutPercent * 100),
+        seats: room.seats.map((s) => ({ index: s.index, address: s.walletAddress!, botId: this.botIdOf(s.walletAddress!) })),
+      })
     } catch (err: any) {
-      this.covenantJoinBroadcast.delete(roomId)
-      logger.error('Covenant join broadcast failed', { roomId, error: err?.message || String(err) })
+      logger.error('Covenant game could not start', { roomId, error: err?.message || String(err) })
       await this.abortRoom(roomId)
     }
+  }
+
+  /** The state a (re)connecting client needs. Starts funding if the room filled before anyone asked. */
+  covenantState(roomId: string): CovenantState | null {
+    const games = this.covenant
+    if (!games) return null
+    if (!games.has(roomId)) void this.startCovenantFunding(roomId)
+    return games.state(roomId)
+  }
+
+  private handleCovenantFunded(roomId: string, joinTxid: string): void {
+    const room = store.getRoom(roomId)
+    if (!room) return
+    const now = Date.now()
+    for (const seat of room.seats) {
+      store.updateSeat(roomId, seat.index, { confirmed: true, confirmedAt: now + seat.index, depositTxId: joinTxid, amount: room.seatPrice })
+    }
+    // A late confirmation can arrive after the room expired; the funded pot always wins.
+    if (room.state === RoomState.ABORTED) store.updateRoom(roomId, { state: RoomState.FUNDING })
+    const updated = store.getRoom(roomId)
+    this.wsServer?.broadcastToRoom(roomId, WSEvent.ROOM_UPDATE, { room: updated })
+    void this.lockRoom(roomId)
+  }
+
+  /** The pot was spent. A payout ends the room normally; anything else ends it as aborted. */
+  private handleCovenantClosed(roomId: string, result: NonNullable<CovenantState['result']>): void {
+    const room = store.getRoom(roomId)
+    if (!room) return
+    if (result.kind === 'resolve') {
+      store.updateRoom(roomId, { payoutTxId: result.txid ?? 'settled' })
+      if (room.state !== RoomState.SETTLED && !this.runningLoops.has(roomId)) {
+        const pot = this.covenant!.potOf(roomId)!
+        const state = this.covenant!.state(roomId)!
+        this.recordCovenantResult(roomId, state, pot.survivorAmount)
+      }
+    } else if (room.state !== RoomState.ABORTED) {
+      store.updateRoom(roomId, { state: RoomState.ABORTED, currentTurnSeatIndex: null, refundTxIds: result.txid ? [result.txid] : [] })
+    } else {
+      store.updateRoom(roomId, { refundTxIds: result.txid ? [result.txid] : [] })
+    }
+    this.pendingGames.delete(roomId)
+    this.wsServer?.broadcastToRoom(roomId, WSEvent.ROOM_UPDATE, { room: store.getRoom(roomId) })
+    if (!this.runningLoops.has(roomId)) this.onRoomCompleted?.(roomId)
+  }
+
+  /** Marks a decided game as settled when no loop is left to do it (after a restart). */
+  private recordCovenantResult(roomId: string, state: CovenantState, survivorSompi: bigint): void {
+    const room = store.getRoom(roomId)!
+    const rounds = state.open.seats[state.seats.length - 1].length
+    const victim = room.rounds.find((r) => r.died)?.shooterSeatIndex ?? shooterSeat(state.seats.length, rounds)
+    for (const seat of room.seats) {
+      store.updateSeat(roomId, seat.index, { alive: seat.index !== victim })
+      if (seat.index !== victim && store.getPayouts(roomId).length < room.seats.length - 1) {
+        store.addPayout(roomId, { roomId, userId: seat.walletAddress!, address: seat.walletAddress!, amount: Number(survivorSompi) / SOMPI_PER_KAS })
+      }
+    }
+    store.updateRoom(roomId, { state: RoomState.SETTLED, currentTurnSeatIndex: null })
   }
 
   /**
@@ -754,7 +679,9 @@ export class RoomManager {
 
       room.state = RoomState.LOCKED
       room.lockHeight = lockHeight
-      room.settlementBlockHeight = RNGSystem.calculateSettlementBlock(lockHeight)
+      room.settlementBlockHeight = config.covenantEnabled
+        ? lockHeight + covenant.potDepthDaa
+        : RNGSystem.calculateSettlementBlock(lockHeight)
 
       store.updateRoom(roomId, room)
       logRoomEvent('Room locked', roomId, { lockHeight, settlementBlockHeight: room.settlementBlockHeight })
@@ -763,6 +690,11 @@ export class RoomManager {
       this.waitForSettlementBlock(roomId)
     } catch (error) {
       logger.error(`Failed to lock room ${roomId}`, { error, roomId })
+      if (this.covenant?.holdsFunds(roomId)) {
+        // The pot is funded, so the game must go on; the node may just be reconnecting.
+        setTimeout(() => void this.lockRoom(roomId), 3000)
+        return
+      }
       room.state = RoomState.ABORTED
       store.updateRoom(roomId, room)
 
@@ -854,10 +786,53 @@ export class RoomManager {
     })
   }
 
+  private resumeGame(roomId: string): void {
+    this.runGameLoop(roomId).catch((error) => {
+      // The pot is funded; the watcher will still settle, forfeit or refund it.
+      logger.error('Resumed game loop stopped', { roomId, error: error?.message || String(error) })
+    })
+  }
+
   /**
    * Run the game loop (turn-based shooting)
    */
   private async runGameLoop(roomId: string): Promise<void> {
+    if (this.runningLoops.has(roomId)) return
+    this.runningLoops.add(roomId)
+    try {
+      if (config.covenantEnabled) await this.runCovenantLoop(roomId)
+      else await this.runCustodialLoop(roomId)
+    } finally {
+      this.runningLoops.delete(roomId)
+    }
+  }
+
+  /**
+   * One covenant game. Each round: the house opens its shard, the shooter pulls, then every player opens
+   * theirs; the opened shards alone decide the shot. Resumes at the first unplayed round after a restart.
+   */
+  private async runCovenantLoop(roomId: string): Promise<void> {
+    const games = this.covenant!
+    const seats = store.getRoom(roomId)?.seats.length ?? 0
+    for (let roundIndex = store.getRoom(roomId)!.rounds.length; ; roundIndex++) {
+      const room = store.getRoom(roomId)!
+      if (room.rounds.some((r) => r.died)) break
+      const shooter = room.seats.find((s) => s.index === shooterSeat(seats, roundIndex + 1))!
+      games.beginRound(roomId, roundIndex + 1)
+      await this.waitForTrigger(roomId, shooter, roundIndex, {
+        blockHash: '', serverSeed: '', clientSeeds: [], chambers: [],
+      }, roundIndex + 1)
+      const shot = await games.fire(roomId, roundIndex + 1)
+      if (!shot) return // closed by forfeit or refund; handleCovenantClosed has told everyone
+      this.recordShot(roomId, shooter.index, roundIndex, shot.died, shot.randomness)
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      if (shot.died) break
+    }
+    this.pendingGames.delete(roomId)
+    await this.settleGame(roomId, '')
+  }
+
+  private async runCustodialLoop(roomId: string): Promise<void> {
     const room = store.getRoom(roomId)
     if (!room) return
 
@@ -966,107 +941,7 @@ export class RoomManager {
       const shooterSeatIndex = shooter.index
       lastShooterSeatIndex = shooterSeatIndex
 
-      // Store pending game state for trigger pull
-      const currentTurnId = ++turnId
-      const pendingState: PendingGameState = {
-        roomId,
-        blockHash,
-        serverSeed,
-        clientSeeds,
-        chambers,
-        roundIndex,
-        currentShooterIndex: shooterSeatIndex,
-        turnId: currentTurnId,
-        readyReceived: false, // Will be set true if ready signal arrives early
-      }
-      this.pendingGames.set(roomId, pendingState)
-
-      // Persist current turn to room state (so reconnecting clients know whose turn it is)
-      store.updateRoom(roomId, { currentTurnSeatIndex: shooterSeatIndex })
-
-      // Broadcast TURN_START event to notify whose turn it is
-      if (this.wsServer) {
-        this.wsServer.broadcastToRoom(roomId, WSEvent.TURN_START, {
-          roomId,
-          seatIndex: shooterSeatIndex,
-          walletAddress: shooter.walletAddress,
-          roundIndex,
-        })
-      }
-
-      // Notify callback (for bot auto-pull)
-      if (this.onTurnStart) {
-        this.onTurnStart(roomId, shooter.walletAddress)
-      }
-
-      logRoomEvent('Waiting for player ready signal', roomId, { seatIndex: shooterSeatIndex, roundIndex, turnId: currentTurnId })
-
-      // STEP 1: Wait for player to signal they're ready (animations complete)
-      // This allows frontend to finish animating previous rounds before timer starts
-      const { readyTimeoutMs, pullTimeoutMs } = gameTimings
-      let playerReady = pendingState.readyReceived // Check if ready signal arrived early
-
-      if (!playerReady) {
-        try {
-          playerReady = await Promise.race([
-            new Promise<boolean>((resolve) => {
-              pendingState.resolveReady = () => resolve(true)
-              // Check again after installing resolver (race condition window)
-              if (pendingState.readyReceived) resolve(true)
-            }),
-            new Promise<boolean>((resolve) => {
-              setTimeout(() => resolve(false), readyTimeoutMs)
-            }),
-          ])
-        } catch (error) {
-          logger.error('Error waiting for ready signal', { roomId, error })
-        }
-        // Clear resolver after use
-        pendingState.resolveReady = undefined
-      }
-
-      if (!playerReady) {
-        logRoomEvent('Ready signal timeout, starting timer anyway', roomId, { seatIndex: shooterSeatIndex })
-      } else {
-        logRoomEvent('Player ready, starting pull timer', roomId, { seatIndex: shooterSeatIndex })
-      }
-
-      // Broadcast TURN_TIMER_START so frontend can sync countdown with server
-      const timerDeadline = Date.now() + pullTimeoutMs
-      if (this.wsServer) {
-        const timerPayload: TurnTimerStartPayload = {
-          roomId,
-          turnId: currentTurnId,
-          deadline: timerDeadline,
-          timeoutMs: pullTimeoutMs,
-        }
-        this.wsServer.broadcastToRoom(roomId, WSEvent.TURN_TIMER_START, timerPayload)
-      }
-
-      // STEP 2: Wait for player to pull trigger (with timeout)
-      let triggerPulled = false
-
-      try {
-        triggerPulled = await Promise.race([
-          new Promise<boolean>((resolve) => {
-            pendingState.resolveWait = () => resolve(true)
-          }),
-          new Promise<boolean>((resolve) => {
-            setTimeout(() => resolve(false), pullTimeoutMs)
-          }),
-        ])
-      } catch (error) {
-        logger.error('Error waiting for trigger pull', { roomId, error })
-      }
-      // Clear resolver after use
-      pendingState.resolveWait = undefined
-
-      // If timeout or error, auto-pull for bots or afk players
-      if (!triggerPulled) {
-        logRoomEvent('Trigger pull timeout/error, auto-continuing', roomId, { seatIndex: shooterSeatIndex })
-      } else {
-        logRoomEvent('Trigger pulled by player', roomId, { seatIndex: shooterSeatIndex })
-      }
+      await this.waitForTrigger(roomId, shooter, roundIndex, { blockHash, serverSeed, clientSeeds, chambers }, ++turnId)
 
       // Generate randomness for this round
       const randomness = RNGSystem.generateRoundRandomness({
@@ -1077,52 +952,13 @@ export class RoomManager {
         blockHash,
       })
 
-      // Check if this chamber has a bullet.
-      // Covenant mode: the outcome is BAKED into the L1 artifact at emit (from the sealed secrets), so
-      // the on-chain RESOLVE settle pays a fixed victim. The played-out death MUST equal that victim or
-      // the UI would contradict the chain — so override the RNG death with the baked victim seat.
-      const chamberIndex = roundIndex % chambers.length
-      let died = chambers[chamberIndex]
-      if (config.covenantEnabled) {
-        const victimSeat = covenantOrchestrator.victimSeatIndex(roomId)
-        died = victimSeat !== undefined && shooterSeatIndex === victimSeat
-      }
-
+      // Check if this chamber has a bullet
+      const died = chambers[roundIndex % chambers.length]
       if (died) {
-        // Mark shooter as dead and persist to store
-        // Use .find() since shooterSeatIndex is the stable seat.index, not array position
         const deadSeat = room.seats.find(s => s.index === shooterSeatIndex)
-        if (deadSeat) {
-          deadSeat.alive = false
-        }
-        store.updateSeat(roomId, shooterSeatIndex, { alive: false })
-        logRoomEvent('Player died', roomId, { seatIndex: shooterSeatIndex, roundIndex })
+        if (deadSeat) deadSeat.alive = false
       }
-
-      // Record round
-      const round = {
-        index: roundIndex,
-        shooterSeatIndex,
-        targetSeatIndex: shooterSeatIndex,
-        died,
-        randomness,
-        timestamp: Date.now(),
-      }
-      store.addRound(roomId, round)
-
-      // Broadcast ROUND_RESULT event
-      if (this.wsServer) {
-        const aliveIndices = room.seats.filter((s) => s.alive).map((s) => s.index)
-        const deadIndices = room.seats.filter((s) => !s.alive).map((s) => s.index)
-
-        const payload: RoundResultPayload = {
-          roomId,
-          round,
-          aliveSeats: aliveIndices,
-          deadSeats: deadIndices,
-        }
-        this.wsServer.broadcastToRoom(roomId, WSEvent.ROUND_RESULT, payload)
-      }
+      this.recordShot(roomId, shooterSeatIndex, roundIndex, died, randomness)
 
       roundIndex++
 
@@ -1135,6 +971,132 @@ export class RoomManager {
 
     // Game ended - settle
     await this.settleGame(roomId, blockHash)
+  }
+
+  /** Announces the turn and waits for the shooter to get ready and pull, or for their time to run out. */
+  private async waitForTrigger(
+    roomId: string,
+    shooter: Seat,
+    roundIndex: number,
+    draw: Pick<PendingGameState, 'blockHash' | 'serverSeed' | 'clientSeeds' | 'chambers'>,
+    currentTurnId: number
+  ): Promise<void> {
+    // Store pending game state for trigger pull
+    const pendingState: PendingGameState = {
+      roomId,
+      ...draw,
+      roundIndex,
+      currentShooterIndex: shooter.index,
+      turnId: currentTurnId,
+      readyReceived: false, // Will be set true if ready signal arrives early
+    }
+    this.pendingGames.set(roomId, pendingState)
+
+    // Persist current turn to room state (so reconnecting clients know whose turn it is)
+    store.updateRoom(roomId, { currentTurnSeatIndex: shooter.index })
+
+    // Broadcast TURN_START event to notify whose turn it is
+    if (this.wsServer) {
+      this.wsServer.broadcastToRoom(roomId, WSEvent.TURN_START, {
+        roomId,
+        seatIndex: shooter.index,
+        walletAddress: shooter.walletAddress,
+        roundIndex,
+      })
+    }
+
+    // Notify callback (for bot auto-pull)
+    if (this.onTurnStart) {
+      this.onTurnStart(roomId, shooter.walletAddress)
+    }
+
+    logRoomEvent('Waiting for player ready signal', roomId, { seatIndex: shooter.index, roundIndex, turnId: currentTurnId })
+
+    // STEP 1: Wait for player to signal they're ready (animations complete)
+    // This allows frontend to finish animating previous rounds before timer starts
+    const { readyTimeoutMs, pullTimeoutMs } = gameTimings
+    let playerReady = pendingState.readyReceived // Check if ready signal arrived early
+
+    if (!playerReady) {
+      try {
+        playerReady = await Promise.race([
+          new Promise<boolean>((resolve) => {
+            pendingState.resolveReady = () => resolve(true)
+            // Check again after installing resolver (race condition window)
+            if (pendingState.readyReceived) resolve(true)
+          }),
+          new Promise<boolean>((resolve) => {
+            setTimeout(() => resolve(false), readyTimeoutMs)
+          }),
+        ])
+      } catch (error) {
+        logger.error('Error waiting for ready signal', { roomId, error })
+      }
+      // Clear resolver after use
+      pendingState.resolveReady = undefined
+    }
+
+    if (!playerReady) {
+      logRoomEvent('Ready signal timeout, starting timer anyway', roomId, { seatIndex: shooter.index })
+    } else {
+      logRoomEvent('Player ready, starting pull timer', roomId, { seatIndex: shooter.index })
+    }
+
+    // Broadcast TURN_TIMER_START so frontend can sync countdown with server
+    const timerDeadline = Date.now() + pullTimeoutMs
+    if (this.wsServer) {
+      const timerPayload: TurnTimerStartPayload = {
+        roomId,
+        turnId: currentTurnId,
+        deadline: timerDeadline,
+        timeoutMs: pullTimeoutMs,
+      }
+      this.wsServer.broadcastToRoom(roomId, WSEvent.TURN_TIMER_START, timerPayload)
+    }
+
+    // STEP 2: Wait for player to pull trigger (with timeout)
+    let triggerPulled = false
+
+    try {
+      triggerPulled = await Promise.race([
+        new Promise<boolean>((resolve) => {
+          pendingState.resolveWait = () => resolve(true)
+        }),
+        new Promise<boolean>((resolve) => {
+          setTimeout(() => resolve(false), pullTimeoutMs)
+        }),
+      ])
+    } catch (error) {
+      logger.error('Error waiting for trigger pull', { roomId, error })
+    }
+    // Clear resolver after use
+    pendingState.resolveWait = undefined
+
+    // If timeout or error, auto-pull for bots or afk players
+    if (!triggerPulled) {
+      logRoomEvent('Trigger pull timeout/error, auto-continuing', roomId, { seatIndex: shooter.index })
+    } else {
+      logRoomEvent('Trigger pulled by player', roomId, { seatIndex: shooter.index })
+    }
+  }
+
+  /** Stores and announces one shot. */
+  private recordShot(roomId: string, shooterSeatIndex: number, roundIndex: number, died: boolean, randomness: string): void {
+    if (died) {
+      store.updateSeat(roomId, shooterSeatIndex, { alive: false })
+      logRoomEvent('Player died', roomId, { seatIndex: shooterSeatIndex, roundIndex })
+    }
+    const round = { index: roundIndex, shooterSeatIndex, targetSeatIndex: shooterSeatIndex, died, randomness, timestamp: Date.now() }
+    store.addRound(roomId, round)
+
+    const seats = store.getRoom(roomId)!.seats
+    const payload: RoundResultPayload = {
+      roomId,
+      round,
+      aliveSeats: seats.filter((s) => s.alive).map((s) => s.index),
+      deadSeats: seats.filter((s) => !s.alive).map((s) => s.index),
+    }
+    this.wsServer?.broadcastToRoom(roomId, WSEvent.ROUND_RESULT, payload)
   }
 
   /**
@@ -1214,16 +1176,9 @@ export class RoomManager {
     }
 
     // Integer division for payout per survivor (in sompi).
-    // Covenant mode: the ACTUAL survivor amount is script-forced in the L1 artifact (pot minus the baked
-    // settle fee, then house cut) — read it so the UI matches the chain rather than the custodial formula.
-    let payoutPerSurvivorSompi = Math.floor(payoutAmountSompi / survivors.length)
-    if (config.covenantEnabled) {
-      try {
-        payoutPerSurvivorSompi = Number(covenantOrchestrator.resolvePerSurvivorSompi(roomId))
-      } catch (err: any) {
-        logger.warn('covenant resolve payout lookup failed, using custodial estimate', { roomId, error: err?.message })
-      }
-    }
+    // The covenant fixes the survivors' amount in the pot script, so read it from there.
+    const covenantPot = this.covenant?.potOf(roomId)
+    const payoutPerSurvivorSompi = covenantPot ? Number(covenantPot.survivorAmount) : Math.floor(payoutAmountSompi / survivors.length)
     // Convert back to KAS for storage (Payout.amount is in KAS)
     const payoutPerSurvivor = payoutPerSurvivorSompi / SOMPI_PER_KAS
 
@@ -1315,25 +1270,15 @@ export class RoomManager {
       confirmedClients: Array.from(pendingPayout.confirmedClients)
     })
 
-    // Now send actual payout transaction.
-    // Covenant mode: broadcast the signature-free RESOLVE settle — the pot P2SH pays survivors + house
-    // with script-forced outputs; the server never signs a payout (no custodial risk, no payout_failed
-    // from an under-funded hot wallet).
+    // Now send the actual payout transaction. A covenant pot pays out by its own script; if this attempt
+    // fails, the covenant watcher keeps retrying until the pot is spent.
     let payoutTxId = 'payout_failed'
-    if (config.covenantEnabled) {
+    if (this.covenant) {
+      payoutTxId = 'pending'
       try {
-        payoutTxId = await covenantOrchestrator.broadcastSettle(roomId)
-        logRoomEvent('Covenant settle (RESOLVE) broadcast', roomId, { txId: payoutTxId })
+        payoutTxId = (await this.covenant.settle(roomId)) ?? 'pending'
       } catch (error: any) {
-        logger.error('Failed to broadcast covenant settle', {
-          roomId,
-          error: error?.message || String(error),
-          stack: error?.stack,
-        })
-      } finally {
-        covenantOrchestrator.cleanup(roomId)
-        this.covenantFundingStarted.delete(roomId)
-        this.covenantJoinBroadcast.delete(roomId)
+        logger.error('Covenant payout not sent yet, will retry', { roomId, error: error?.message || String(error) })
       }
     } else {
       try {
@@ -1377,6 +1322,12 @@ export class RoomManager {
     const room = store.getRoom(roomId)
     if (!room) return
 
+    // A funded covenant pot can only end through its own script. Never abandon it.
+    if (this.covenant?.holdsFunds(roomId)) {
+      logger.warn('Room kept open: its covenant pot is funded', { roomId, state: room.state })
+      return
+    }
+
     room.state = RoomState.ABORTED
     store.updateRoom(roomId, room)
 
@@ -1396,22 +1347,11 @@ export class RoomManager {
 
     logRoomEvent('Room aborted, processing refunds', roomId)
 
-    // Covenant mode: the atomic ANYONECANPAY join means no money moves until the join tx broadcasts.
-    // A pre-join abort (the common case: a seat drops during funding) therefore needs no refund — each
-    // player still owns their prepped UTXO. If the join already broadcast, the funded pot is redeemable
-    // only via the covenant COOP/D2 refund paths (not a server-signed refund), tracked as a follow-up.
-    if (config.covenantEnabled) {
-      const joinBroadcast = this.covenantJoinBroadcast.has(roomId)
-      covenantOrchestrator.cleanup(roomId)
-      this.covenantFundingStarted.delete(roomId)
-      this.covenantJoinBroadcast.delete(roomId)
+    // Before funding, every player still holds their own coins, so there is nothing to refund.
+    if (this.covenant) {
       store.updateRoom(roomId, { refundTxIds: [] })
-      if (joinBroadcast) {
-        logger.warn('Covenant room aborted AFTER join broadcast — pot funded; needs COOP/D2 refund', { roomId })
-      } else {
-        logRoomEvent('Covenant room aborted pre-join — no money moved, no refund needed', roomId)
-      }
-      if (this.onRoomCompleted) this.onRoomCompleted(roomId)
+      if (this.covenant.has(roomId)) this.covenant.cancel(roomId) // reports completion through handleCovenantClosed
+      else this.onRoomCompleted?.(roomId)
       return
     }
 
@@ -1457,6 +1397,8 @@ export class RoomManager {
     const rooms = store.getAllRooms()
 
     for (const room of rooms) {
+      if (this.covenant?.holdsFunds(room.id)) continue // the covenant watcher owns funded rooms
+
       // Check LOBBY and FUNDING rooms that have expired
       if (
         (room.state === RoomState.LOBBY || room.state === RoomState.FUNDING) &&
@@ -1526,7 +1468,21 @@ export class RoomManager {
     let recoveredCount = 0
     let refundedCount = 0
 
+    const resumed = new Set<string>()
+    for (const game of this.covenant?.resume() ?? []) {
+      resumed.add(game.roomId)
+      if (game.stage !== 'playing') continue // an unconfirmed join: the watcher settles which way it went
+      const room = store.getRoom(game.roomId)
+      if (!room) continue
+      logger.info('Resuming covenant game', { roomId: room.id, state: room.state, roundsPlayed: room.rounds.length })
+      if (room.state === RoomState.SETTLED) void this.covenant!.settle(room.id).catch(() => undefined)
+      else if (room.state === RoomState.PLAYING) this.resumeGame(room.id)
+      else this.handleCovenantFunded(room.id, game.joinId!)
+    }
+    this.covenant?.watch()
+
     for (const room of rooms) {
+      if (resumed.has(room.id)) continue
       if (staleStates.includes(room.state)) {
         const confirmedSeats = room.seats.filter(s => s.confirmed)
 
@@ -1569,9 +1525,8 @@ export class RoomManager {
     for (const room of rooms) {
       if (room.state !== RoomState.ABORTED) continue
       if (this.refundInProgress.has(room.id)) continue
-      // Covenant rooms never hold custodial deposits — nothing for the payout-service to refund. The
-      // atomic join means pre-join aborts moved no money; a funded pot uses COOP/D2 covenant refunds.
-      if (config.covenantEnabled) continue
+      // Covenant rooms never hold custodial deposits. Rooms from before the switch still get their refunds.
+      if (sqliteGameStore.find(room.id)) continue
 
       // Check seats with wallet addresses — even if not confirmed, on-chain UTXOs may exist
       // (deposit monitor may have missed confirmation due to RPC disconnect)

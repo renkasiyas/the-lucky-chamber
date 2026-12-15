@@ -336,11 +336,14 @@ describe('KaswareContext', () => {
 
     delete (mockWallet as any).signPskt
     expect(result.current.canSignPskt()).toBe(false)
+    ;(mockWallet as any).signPsbt = vi.fn() // the Kasanova app
+    expect(result.current.canSignPskt()).toBe(true)
+    delete (mockWallet as any).signPsbt
 
     await act(async () => {
       await result.current.connect()
     })
-    await expect(result.current.signPskt('{}', [{ index: 0, sighashType: 129 }])).rejects.toThrow(
+    await expect(result.current.signJoin('{}', 0)).rejects.toThrow(
       'This wallet cannot sign the chamber pot transaction'
     )
   })

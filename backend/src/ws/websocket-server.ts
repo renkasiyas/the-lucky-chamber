@@ -17,6 +17,9 @@ import {
   type RoomUpdatePayload,
   type ErrorPayload,
 } from '../../../shared/index.js'
+import {
+  COVENANT_COMMIT, COVENANT_ERROR, COVENANT_RELEASE, COVENANT_REVEAL, COVENANT_SIGNED, COVENANT_STATE, COVENANT_SYNC,
+} from '../../../shared/covenant/protocol.js'
 import { roomManager } from '../game/room-manager.js'
 import { queueManager } from '../game/queue-manager.js'
 import { logger } from '../utils/logger.js'
@@ -228,16 +231,12 @@ export class WSServer {
           this.handleSubscribeRoom(ws, payload as { roomId: string; walletAddress: string })
           break
 
-        case 'covenant:funding_start_request':
-          this.handleCovenantFundingRequest(ws, payload as { roomId: string; walletAddress: string })
-          break
-
-        case 'covenant:submit':
-          this.handleCovenantSubmit(ws, payload as { roomId: string; walletAddress: string; secretHex: string; publicKeyHex: string })
-          break
-
-        case 'covenant:sign_result':
-          this.handleCovenantSignResult(ws, payload as { roomId: string; walletAddress: string; scriptSigHex: string })
+        case COVENANT_SYNC:
+        case COVENANT_COMMIT:
+        case COVENANT_SIGNED:
+        case COVENANT_REVEAL:
+        case COVENANT_RELEASE:
+          void this.handleCovenant(ws, event, payload)
           break
 
         default:
@@ -248,7 +247,6 @@ export class WSServer {
         event,
         error: err.message || err,
         stack: err.stack,
-        payload
       })
       this.sendError(ws, err.message || 'Internal server error')
     }
@@ -411,58 +409,31 @@ export class WSServer {
     this.broadcastRoomUpdate(roomId)
   }
 
-  // ─────────────────────────── Covenant (non-custodial) funding handlers ───────────────────────────
-
-  private handleCovenantFundingRequest(ws: WebSocket, payload: { roomId: string; walletAddress: string }): void {
+  /** Player messages for covenant games. The address only selects a seat: commitments, signatures and
+   *  reveals are each checked against the seat itself, so a false address gains nothing. */
+  private async handleCovenant(ws: WebSocket, event: string, payload: any): Promise<void> {
     const client = this.clients.get(ws)
-    if (!client) return
-    if (!client.walletAddress) {
+    const games = roomManager.covenant
+    const roomId = payload?.roomId
+    if (!client || !games || typeof roomId !== 'string') return
+    const address = client.walletAddress
+    if (event === COVENANT_SYNC) {
+      const state = roomManager.covenantState(roomId)
+      if (state) this.send(ws, { event: COVENANT_STATE, payload: state })
+      return
+    }
+    if (!address) {
       this.sendError(ws, 'Not authenticated - join a room first')
       return
     }
-    roomManager.requestCovenantFunding(payload.roomId, client.walletAddress).catch((err: any) => {
-      this.sendError(ws, err?.message || 'covenant funding request failed')
-    })
-  }
-
-  private handleCovenantSubmit(
-    ws: WebSocket,
-    payload: { roomId: string; walletAddress: string; secretHex: string; publicKeyHex: string }
-  ): void {
-    const client = this.clients.get(ws)
-    if (!client) return
-    if (!client.walletAddress) {
-      this.sendError(ws, 'Not authenticated - join a room first')
-      return
+    try {
+      if (event === COVENANT_COMMIT) await games.commit(roomId, address, payload.hashes)
+      else if (event === COVENANT_SIGNED) await games.sign(roomId, address, payload.signatureScript)
+      else if (event === COVENANT_REVEAL) games.reveal(roomId, address, payload.round, payload.shard)
+      else if (event === COVENANT_RELEASE) games.release(roomId, address, payload.secret)
+    } catch (err: any) {
+      this.send(ws, { event: COVENANT_ERROR, payload: { roomId, message: err?.message || 'Covenant request failed' } })
     }
-    const { roomId, secretHex, publicKeyHex } = payload
-    if (!secretHex || !publicKeyHex) {
-      this.sendError(ws, 'covenant submit requires secretHex and publicKeyHex')
-      return
-    }
-    roomManager.handleCovenantSubmit(roomId, client.walletAddress, secretHex, publicKeyHex).catch((err: any) => {
-      this.sendError(ws, err?.message || 'covenant submit failed')
-    })
-  }
-
-  private handleCovenantSignResult(
-    ws: WebSocket,
-    payload: { roomId: string; walletAddress: string; scriptSigHex: string }
-  ): void {
-    const client = this.clients.get(ws)
-    if (!client) return
-    if (!client.walletAddress) {
-      this.sendError(ws, 'Not authenticated - join a room first')
-      return
-    }
-    const { roomId, scriptSigHex } = payload
-    if (!scriptSigHex) {
-      this.sendError(ws, 'covenant sign result requires scriptSigHex')
-      return
-    }
-    roomManager.handleCovenantSignResult(roomId, client.walletAddress, scriptSigHex).catch((err: any) => {
-      this.sendError(ws, err?.message || 'covenant sign result failed')
-    })
   }
 
   private handleReadyForTurn(ws: WebSocket, payload: ReadyForTurnPayload): void {

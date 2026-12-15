@@ -1,6 +1,9 @@
 // ABOUTME: Shared formatting utilities for addresses and values
 // ABOUTME: Provides consistent truncation and display formatting
 
+import config from './config'
+import { potAmounts, settleFee } from '../../shared/covenant/amounts'
+
 /**
  * Truncates a blockchain address for display
  * Shows first 8 and last 6 characters per UI.md specification
@@ -66,6 +69,17 @@ export function calculatePayouts(
   const houseCutSompi = Math.floor(potSompi * houseCutPercent / 100)
   const payoutPoolSompi = potSompi - houseCutSompi
   const perSurvivorSompi = survivorCount > 0 ? Math.floor(payoutPoolSompi / survivorCount) : 0
+
+  // Covenant pots pay the network fee out of the pot and always have exactly one loser.
+  if (config.deposit.covenant && confirmedCount >= 2 && confirmedCount <= 6) {
+    const amounts = potAmounts(confirmedCount, BigInt(seatPriceSompi), settleFee(confirmedCount), Math.round(houseCutPercent * 100))
+    return {
+      pot: potSompi / SOMPI_PER_KAS,
+      houseCut: Number(amounts.houseAmount) / SOMPI_PER_KAS,
+      payoutPool: (Number(amounts.survivorAmount) * (confirmedCount - 1)) / SOMPI_PER_KAS,
+      perSurvivor: Number(amounts.survivorAmount) / SOMPI_PER_KAS,
+    }
+  }
 
   // Convert back to KAS for display
   return {

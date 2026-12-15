@@ -5,7 +5,7 @@
 
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react'
 import type { KaswareWallet } from '../types/kasware'
-import { transactionIdFrom, walletCanSignPskt } from '../lib/wallet-result'
+import { transactionIdFrom, signJoinInput, walletCanSignPskt } from '../lib/wallet-result'
 
 // Expected network from environment (mainnet or testnet-10)
 const EXPECTED_NETWORK = process.env.NEXT_PUBLIC_NETWORK || 'mainnet'
@@ -26,9 +26,10 @@ interface KaswareContextValue {
   refreshBalance: (silent?: boolean) => Promise<void>
   signMessage: (message: string) => Promise<string>
   sendKaspa: (toAddress: string, amount: number) => Promise<string>
-  signPskt: (txJsonString: string, signInputs: Array<{ index: number; sighashType: number }>) => Promise<string>
+  /** Signs one covenant join input; returns its signature script. */
+  signJoin: (txJsonString: string, index: number) => Promise<string>
   getPublicKey: () => Promise<string>
-  /** True when the injected wallet exposes signPskt (needed for covenant joins). */
+  /** True when the injected wallet exposes signPskt or signPsbt (needed for covenant joins). */
   canSignPskt: () => boolean
   error: string | null
   showWalletModal: boolean
@@ -209,22 +210,13 @@ export function KaswareProvider({ children }: { children: ReactNode }) {
     [getKasware, connected]
   )
 
-  // Sign a PSKT (partially-signed Kaspa tx) — used by the covenant funding flow.
-  // Mirrors the signMessage/sendKaspa guard pattern. Returns the signed tx JSON string.
-  const signPskt = useCallback(
-    async (
-      txJsonString: string,
-      signInputs: Array<{ index: number; sighashType: number }>
-    ): Promise<string> => {
+  const signJoin = useCallback(
+    async (txJsonString: string, index: number): Promise<string> => {
       const kasware = getKasware()
       if (!kasware || !connected) {
         throw new Error('Wallet not connected')
       }
-      if (!walletCanSignPskt(kasware)) {
-        throw new Error('This wallet cannot sign the chamber pot transaction')
-      }
-
-      return await kasware.signPskt({ txJsonString, options: { signInputs } })
+      return await signJoinInput(kasware, txJsonString, index)
     },
     [getKasware, connected]
   )
@@ -368,7 +360,7 @@ export function KaswareProvider({ children }: { children: ReactNode }) {
         refreshBalance,
         signMessage,
         sendKaspa,
-        signPskt,
+        signJoin,
         getPublicKey,
         canSignPskt,
         error,

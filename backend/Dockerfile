@@ -24,7 +24,7 @@ COPY backend/ ./backend/
 
 # Install dependencies from backend directory
 WORKDIR /build/backend
-RUN npm install
+RUN npm ci
 
 # Build TypeScript (compiles both backend and shared to dist/)
 RUN npm run build

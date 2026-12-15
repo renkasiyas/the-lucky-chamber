@@ -5,6 +5,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import RoomPage from '../../../../app/room/[id]/page'
 import config from '../../../../lib/config'
+import { addressFromP2sh } from '../../../../../shared/covenant/address'
+import { commitOf, buildPot, shardHashes, shardOf, type PotTerms } from '../../../../../shared/covenant/pot'
+import { seatInput, settleFee } from '../../../../../shared/covenant/amounts'
+import type { CovenantState } from '../../../../../shared/covenant/protocol'
 
 // config is `as const`; the build bakes this flag, tests switch it per case.
 const deposit = config.deposit as { covenant: boolean }
@@ -67,7 +71,8 @@ vi.mock('../../../../components/ui/ProvablyFairModal', () => ({
 }))
 
 const ROOM_ID = 'room-enter-1'
-const ADDRESS = 'kaspatest:qqplayer0000000000000000000000000000000000000000000000000000'
+const addressFor = (byte: string) => addressFromP2sh(`aa20${byte.repeat(32)}87`, 'testnet-10')
+const ADDRESS = addressFor('11')
 const TXID = 'a'.repeat(64)
 const DEPOSIT_SENT_COPY = 'Your deposit was sent. This usually takes a few seconds.'
 
@@ -81,9 +86,10 @@ function lobbyRoom() {
     mode: 'REGULAR',
     state: 'LOBBY',
     seatPrice: 25,
-    maxPlayers: 6,
+    houseCutPercent: 5,
+    maxPlayers: 2,
     minPlayers: 2,
-    seats: [0, 1, 2, 3, 4, 5].map(emptySeat),
+    seats: [0, 1].map(emptySeat),
     confirmedSeats: 0,
     currentRound: 0,
     serverCommit: 'commit',
@@ -120,7 +126,7 @@ function wallet(overrides: Record<string, unknown> = {}) {
     refreshBalance: vi.fn(),
     sendKaspa: vi.fn(async () => TXID),
     signMessage: vi.fn(async () => 'signature'),
-    signPskt: vi.fn(),
+    signJoin: vi.fn(),
     getPublicKey: vi.fn(async () => '02' + 'b'.repeat(64)),
     canSignPskt: vi.fn(() => true),
     error: null,
@@ -166,84 +172,121 @@ describe('Enter Chamber', () => {
       deposit.covenant = true
     })
 
-    it('does not claim a deposit while the room is still filling', async () => {
+    const OTHER = 'cd'.repeat(192)
+    const HOUSE = 'ef'.repeat(192)
+    const DAA = 650_000_000
+    const SIGNATURE = `41${'ab'.repeat(64)}81`
+    const record = () => JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith('lucky-covenant:'))!)!)
+
+    function state(change: Partial<CovenantState> = {}): CovenantState {
+      return {
+        roomId: ROOM_ID, stage: 'committing', serverHashes: shardHashes(HOUSE),
+        seats: [
+          { index: 0, address: ADDRESS, hashes: null, coin: null, signed: false },
+          { index: 1, address: addressFor('22'), hashes: shardHashes(OTHER), coin: { transactionId: 'b'.repeat(64), index: 0 }, signed: true },
+        ],
+        seatInput: seatInput(2_500_000_000n, 2).toString(), terms: null, joinId: null, potTxid: null,
+        open: { server: [], seats: [[], []] }, fired: 0, releaseRequested: false, waitingFor: [], result: null, ...change,
+      }
+    }
+    function signingState(change: Partial<PotTerms> = {}): CovenantState {
+      const hashes = shardHashes(record().secret)
+      const terms: PotTerms = {
+        network: config.network, stake: '2500000000', fee: settleFee(2).toString(), houseBps: 500,
+        serverCommit: commitOf(shardHashes(HOUSE)), commits: [commitOf(hashes), commitOf(shardHashes(OTHER))],
+        payoutAddresses: [ADDRESS, addressFor('22')], houseAddress: addressFor('33'),
+        forfeitDaa: [DAA + 9_000], refundDaa: DAA + 45_000, ...change,
+      }
+      const base = state()
+      base.seats[0] = { ...base.seats[0], hashes, coin: { transactionId: TXID, index: 0 } }
+      return { ...base, stage: 'signing', terms, joinId: 'c'.repeat(64) }
+    }
+    const push = (next: CovenantState) => act(async () => emit('covenant:state', next))
+    const messages = (event: string) => sent.filter((m) => m.event === event)
+    const signer = () => wallet({ signJoin: vi.fn(async () => SIGNATURE) })
+
+    beforeEach(() => {
+      localStorage.clear()
+      vi.mocked(global.fetch).mockImplementation(async (url) =>
+        (String(url).includes('/info/blockdag')
+          ? { ok: true, json: async () => ({ virtualDaaScore: String(DAA) }) }
+          : { ok: true, json: async () => ({ room: lobbyRoom() }) }) as Response
+      )
+    })
+
+    async function reachSigning(kasware: ReturnType<typeof wallet>) {
+      mockUseKasware.mockReturnValue(kasware)
+      await enterChamber()
+      await push(state())
+      await waitFor(() => expect(record().coinTxid).toBe(TXID))
+    }
+
+    it('asks for nothing while the room is still filling', async () => {
       const kasware = wallet()
       mockUseKasware.mockReturnValue(kasware)
-
       await enterChamber()
-
-      await waitFor(() =>
-        expect(sent.some((m) => m.event === 'covenant:funding_start_request')).toBe(true)
-      )
       expect(await screen.findByText('Seat reserved. Waiting for players...')).toBeInTheDocument()
-      expect(screen.queryByText(DEPOSIT_SENT_COPY)).not.toBeInTheDocument()
+      expect(messages('covenant:sync').length).toBeGreaterThan(0)
       expect(kasware.sendKaspa).not.toHaveBeenCalled()
-      expect(toastSuccess).not.toHaveBeenCalled()
-    })
-
-    it('sends the real request to the wallet when funding starts', async () => {
-      let resolveSend!: (value: string) => void
-      const kasware = wallet({
-        sendKaspa: vi.fn(() => new Promise<string>((resolve) => (resolveSend = resolve))),
-      })
-      mockUseKasware.mockReturnValue(kasware)
-
-      await enterChamber()
-      await screen.findByText('Seat reserved. Waiting for players...')
-
-      await act(async () => {
-        emit('covenant:funding_start', {
-          roomId: ROOM_ID,
-          seatIndex: 0,
-          walletAddress: ADDRESS,
-          perInput: '2500000000',
-        })
-      })
-
-      await waitFor(() => expect(kasware.sendKaspa).toHaveBeenCalledWith(ADDRESS, 2500000000))
-      expect(kasware.getPublicKey).toHaveBeenCalled()
-      expect(screen.getByText('Approve in your wallet...')).toBeInTheDocument()
-      expect(sent.some((m) => m.event === 'covenant:submit')).toBe(false)
-
-      await act(async () => resolveSend(TXID))
-
-      await waitFor(() => expect(sent.some((m) => m.event === 'covenant:submit')).toBe(true))
-      expect(screen.getByText('Entry funds prepared')).toBeInTheDocument()
       expect(screen.queryByText(DEPOSIT_SENT_COPY)).not.toBeInTheDocument()
     })
 
-    it('surfaces a wallet that returns no transaction id instead of continuing', async () => {
-      const kasware = wallet({
-        sendKaspa: vi.fn(async () => {
-          throw new Error('Wallet did not return a transaction id')
-        }),
-      })
+    it('prepares the coin, commits without the secret, and signs the pot it rebuilt itself', async () => {
+      const kasware = signer()
+      await reachSigning(kasware)
+      expect(kasware.sendKaspa).toHaveBeenCalledWith(ADDRESS, 2_500_500_000)
+      await push(state())
+      const { secret } = record()
+      expect(messages('covenant:commit')[0].payload.hashes).toEqual(shardHashes(secret))
+
+      const next = signingState()
+      await push(next)
+      await waitFor(() => expect(messages('covenant:signed')).toHaveLength(1))
+      const [json, index] = (kasware.signJoin as any).mock.calls[0]
+      expect(index).toBe(0)
+      expect(JSON.parse(json).outputs).toEqual([{ value: '5000000000', scriptPublicKey: `0000${buildPot(next.terms!).scriptHex}` }])
+      expect(JSON.stringify(sent)).not.toContain(shardOf(secret, 1))
+
+      await push(next) // the server has not confirmed yet: no second wallet prompt
+      expect(kasware.signJoin).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['another payout address', { payoutAddresses: [addressFor('44'), addressFor('22')] }],
+      ['a past deadline', { forfeitDaa: [DAA - 1] }],
+      ['a higher fee', { fee: '2000000000' }],
+    ])('refuses to sign a pot with %s', async (_name, change) => {
+      const kasware = signer()
+      await reachSigning(kasware)
+      await push(signingState(change))
+      expect(await screen.findByText(/Your entry was not signed/)).toBeInTheDocument()
+      expect(kasware.signJoin).not.toHaveBeenCalled()
+    })
+
+    it('opens its number only after the trigger, for the pot it signed', async () => {
+      const kasware = signer()
+      await reachSigning(kasware)
+      const signing = signingState()
+      await push(signing)
+      await waitFor(() => expect(record().terms).toBeTruthy())
+      const playing: CovenantState = { ...signing, stage: 'playing', potTxid: signing.joinId, open: { server: [shardOf(HOUSE, 1)], seats: [[], []] } }
+      await push(playing)
+      expect(messages('covenant:reveal')).toHaveLength(0)
+      await push({ ...playing, fired: 1 })
+      expect(messages('covenant:reveal')[0].payload).toEqual({ roomId: ROOM_ID, round: 1, shard: shardOf(record().secret, 1) })
+    })
+
+    it('stops after a declined wallet request until the player tries again', async () => {
+      const kasware = wallet({ sendKaspa: vi.fn(async () => { throw { code: 4001, message: 'User rejected' } }) })
       mockUseKasware.mockReturnValue(kasware)
-
       await enterChamber()
-      await screen.findByText('Seat reserved. Waiting for players...')
-      await act(async () => {
-        emit('covenant:funding_start', {
-          roomId: ROOM_ID,
-          seatIndex: 0,
-          walletAddress: ADDRESS,
-          perInput: '2500000000',
-        })
-      })
-
-      await waitFor(() =>
-        expect(toastError).toHaveBeenCalledWith('Funding failed: Wallet did not return a transaction id')
-      )
-      expect(sent.some((m) => m.event === 'covenant:submit')).toBe(false)
-      expect(await screen.findByText('Deposit failed')).toBeInTheDocument()
-      expect(screen.queryByText(DEPOSIT_SENT_COPY)).not.toBeInTheDocument()
-      // A failed wallet request is not re-requested until the player taps Retry.
-      expect(sent.filter((m) => m.event === 'covenant:funding_start_request')).toHaveLength(1)
-      await act(async () => {
-        fireEvent.click(screen.getByText(/Retry Deposit/))
-      })
-      expect(sent.filter((m) => m.event === 'covenant:funding_start_request')).toHaveLength(2)
-      expect(screen.getByText('Seat reserved. Waiting for players...')).toBeInTheDocument()
+      await push(state())
+      expect(await screen.findByText('User rejected')).toBeInTheDocument()
+      await push(state())
+      expect(kasware.sendKaspa).toHaveBeenCalledTimes(1)
+      await act(async () => { fireEvent.click(screen.getByText('Try again')) })
+      await push(state())
+      expect(kasware.sendKaspa).toHaveBeenCalledTimes(2)
     })
 
     it('refuses to reserve a seat when the wallet cannot sign the pot', async () => {

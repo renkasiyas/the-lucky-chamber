@@ -27,7 +27,7 @@ describe('WalletConnect', () => {
     refreshBalance: vi.fn(),
     signMessage: vi.fn(),
     sendKaspa: vi.fn(),
-    signPskt: vi.fn(),
+    signJoin: vi.fn(),
     getPublicKey: vi.fn(),
     canSignPskt: vi.fn(() => true),
     error: null,
