@@ -21,7 +21,7 @@ import { GameFinishedOverlay } from '../../../components/game/GameFinishedOverla
 import type { Room, Seat } from '../../../../shared/index'
 import { formatKAS, calculatePayouts } from '../../../lib/format'
 import { transactionIdFrom } from '../../../lib/wallet-result'
-import { acceptOffer, useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
+import { acceptOffer, hasSignedPot, useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
 import type { CovenantState } from '../../../../shared/covenant/protocol'
 import { shooterSeat } from '../../../../shared/covenant/pot'
 import config from '../../../lib/config'
@@ -147,19 +147,27 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   // Stable refs for use in websocket handlers (avoids infinite re-subscribe loop)
   const fetchRoomRef = useRef<() => Promise<Room | null>>(null!)
 
-  // Leaving this page can cost a player their stake, so only a room that never loaded sends them to the lobby.
+  // Leaving this page can cost a player their stake, so only someone without a signed pot is sent to the lobby.
   const roomLoaded = useRef(false)
+  const retryRoom = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(retryRoom.current), [])
   const fetchRoom = useCallback(async (): Promise<Room | null> => {
     const data = await fetch(`${config.api.baseUrl}/api/rooms/${roomId}`)
       .then((response) => (response.ok ? response.json() : null))
       .catch(() => null)
-    setLoading(false)
     if (data) {
       roomLoaded.current = true
+      setLoading(false)
       setRoom(data.room)
       return data.room
     }
-    if (!roomLoaded.current) router.push('/lobby')
+    if (roomLoaded.current) return null
+    if (config.deposit.covenant && hasSignedPot(roomId)) {
+      retryRoom.current = setTimeout(() => void fetchRoomRef.current(), 2000)
+      return null
+    }
+    setLoading(false)
+    router.push('/lobby')
     return null
   }, [roomId, router])
 

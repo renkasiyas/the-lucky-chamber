@@ -319,6 +319,17 @@ describe('Enter Chamber', () => {
       expect(broadcasts()[0].transaction.inputs[0].signatureScript).toContain(numberOf(record().secret, 1))
     }, 15_000)
 
+    it('keeps a player with a signed pot on the page when the room cannot be loaded', async () => {
+      mockUseKasware.mockReturnValue(signer())
+      const down = vi.fn(async () => ({ ok: false, json: async () => ({}) }) as Response)
+      localStorage.setItem(`lucky-covenant:${config.network}:${ROOM_ID}:${ADDRESS}`, JSON.stringify({ secret: OTHER, terms: {} }))
+      mockRouter.push.mockClear()
+      vi.mocked(global.fetch).mockImplementation(down as typeof fetch)
+      await act(async () => { render(<RoomPage params={Promise.resolve({ id: ROOM_ID })} />) })
+      await waitFor(() => expect(down.mock.calls.length).toBeGreaterThan(1), { timeout: 5_000 })
+      expect(mockRouter.push).not.toHaveBeenCalled()
+    })
+
     it('pays the survivors itself when the server never does', async () => {
       const playing = await reachPlaying()
       const pot = buildPot(playing.terms!)

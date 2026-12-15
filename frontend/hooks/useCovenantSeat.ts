@@ -51,6 +51,12 @@ function loadRecord(roomId: string, address: string): PlayerRecord | null {
   return raw ? (JSON.parse(raw) as PlayerRecord) : null
 }
 
+/** Has this browser signed a pot for the room? Then the player must not be sent away from it. */
+export function hasSignedPot(roomId: string): boolean {
+  const prefix = `lucky-covenant:${config.network}:${roomId}:`
+  return Object.keys(localStorage).some((key) => key.startsWith(prefix) && JSON.parse(localStorage.getItem(key)!).terms)
+}
+
 function saveRecord(roomId: string, address: string, record: PlayerRecord): void {
   const key = storageKey(roomId, address)
   localStorage.setItem(key, JSON.stringify(record))
