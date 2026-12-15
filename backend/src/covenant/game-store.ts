@@ -1,5 +1,5 @@
 // ABOUTME: Durable storage for covenant games. A game is saved before each step that depends on it, so a
-// ABOUTME: restarted server can always finish, forfeit or refund a funded pot.
+// ABOUTME: restarted server can always finish or refund a funded pot.
 
 import { db } from '../db/database.js'
 import type { CovenantGame } from './covenant-games.js'

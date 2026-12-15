@@ -6,8 +6,8 @@ import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import RoomPage from '../../../../app/room/[id]/page'
 import config from '../../../../lib/config'
 import { addressFromP2sh } from '../../../../../shared/covenant/address'
-import { commitOf, buildPot, shardHashes, shardOf, type PotTerms } from '../../../../../shared/covenant/pot'
-import { seatInput, settleFee } from '../../../../../shared/covenant/amounts'
+import { ANSWER_WINDOW, buildPot, hashesOf, numberOf, type PotTerms } from '../../../../../shared/covenant/pot'
+import { SETTLE_FEE, STEP_FEE, seatInput } from '../../../../../shared/covenant/amounts'
 import type { CovenantState } from '../../../../../shared/covenant/protocol'
 
 // config is `as const`; the build bakes this flag, tests switch it per case.
@@ -180,22 +180,21 @@ describe('Enter Chamber', () => {
 
     function state(change: Partial<CovenantState> = {}): CovenantState {
       return {
-        roomId: ROOM_ID, stage: 'committing', serverHashes: shardHashes(HOUSE),
+        roomId: ROOM_ID, stage: 'committing', serverHashes: hashesOf(HOUSE),
         seats: [
           { index: 0, address: ADDRESS, hashes: null, coin: null, signed: false },
-          { index: 1, address: addressFor('22'), hashes: shardHashes(OTHER), coin: { transactionId: 'b'.repeat(64), index: 0 }, signed: true },
+          { index: 1, address: addressFor('22'), hashes: hashesOf(OTHER), coin: { transactionId: 'b'.repeat(64), index: 0 }, signed: true },
         ],
         seatInput: seatInput(2_500_000_000n, 2).toString(), terms: null, joinId: null, potTxid: null,
-        open: { server: [], seats: [[], []] }, fired: 0, releaseRequested: false, waitingFor: [], result: null, ...change,
+        open: { openings: [null, null], house: [], shots: [] }, fired: 0, missed: null, result: null, ...change,
       }
     }
     function signingState(change: Partial<PotTerms> = {}): CovenantState {
-      const hashes = shardHashes(record().secret)
+      const hashes = hashesOf(record().secret)
       const terms: PotTerms = {
-        network: config.network, stake: '2500000000', fee: settleFee(2).toString(), houseBps: 500,
-        serverCommit: commitOf(shardHashes(HOUSE)), commits: [commitOf(hashes), commitOf(shardHashes(OTHER))],
-        payoutAddresses: [ADDRESS, addressFor('22')], houseAddress: addressFor('33'),
-        forfeitDaa: [DAA + 9_000], refundDaa: DAA + 45_000, ...change,
+        network: config.network, stake: '2500000000', settleFee: SETTLE_FEE.toString(), stepFee: STEP_FEE.toString(), houseBps: 500,
+        serverHashes: hashesOf(HOUSE), seatHashes: [hashes, hashesOf(OTHER)],
+        payoutAddresses: [ADDRESS, addressFor('22')], houseAddress: addressFor('33'), refundDaa: DAA + 45_000, ...change,
       }
       const base = state()
       base.seats[0] = { ...base.seats[0], hashes, coin: { transactionId: TXID, index: 0 } }
@@ -242,15 +241,15 @@ describe('Enter Chamber', () => {
       expect(kasware.sendKaspa).toHaveBeenCalledWith(ADDRESS, 2_500_500_000)
       await push(state())
       const { secret } = record()
-      expect(messages('covenant:commit')[0].payload.hashes).toEqual(shardHashes(secret))
+      expect(messages('covenant:commit')[0].payload.hashes).toEqual(hashesOf(secret))
 
       const next = signingState()
       await push(next)
       await waitFor(() => expect(messages('covenant:signed')).toHaveLength(1))
       const [json, index] = (kasware.signJoin as any).mock.calls[0]
       expect(index).toBe(0)
-      expect(JSON.parse(json).outputs).toEqual([{ value: '5000000000', scriptPublicKey: `0000${buildPot(next.terms!).scriptHex}` }])
-      expect(JSON.stringify(sent)).not.toContain(shardOf(secret, 1))
+      expect(JSON.parse(json).outputs).toEqual([{ value: '5000000000', scriptPublicKey: `0000${buildPot(next.terms!).pots[0].scriptHex}` }])
+      expect(JSON.stringify(sent)).not.toContain(numberOf(secret, 1))
 
       await push(next) // the server has not confirmed yet: no second wallet prompt
       expect(kasware.signJoin).toHaveBeenCalledTimes(1)
@@ -258,9 +257,9 @@ describe('Enter Chamber', () => {
 
     it.each([
       ['another payout address', { payoutAddresses: [addressFor('44'), addressFor('22')] }],
-      ['a past deadline', { forfeitDaa: [DAA - 1] }],
+      ['a past deadline', { refundDaa: DAA - 1 }],
       ['a bigger house cut', { houseBps: 9900 }],
-      ['a higher fee', { fee: '2000000000' }],
+      ['a higher fee', { settleFee: '2000000000' }],
     ])('refuses to sign a pot with %s', async (_name, change) => {
       const kasware = signer()
       await reachSigning(kasware)
@@ -269,22 +268,56 @@ describe('Enter Chamber', () => {
       expect(kasware.signJoin).not.toHaveBeenCalled()
     })
 
-    it('opens its number only after the trigger, for the pot it signed', async () => {
-      const kasware = signer()
-      await reachSigning(kasware)
+    async function reachPlaying() {
+      await reachSigning(signer())
       const signing = signingState()
       await push(signing)
       await waitFor(() => expect(record().terms).toBeTruthy())
-      const playing: CovenantState = { ...signing, stage: 'playing', potTxid: signing.joinId, open: { server: [shardOf(HOUSE, 1)], seats: [[], []] } }
+      return { ...signing, stage: 'playing', potTxid: signing.joinId } as CovenantState
+    }
+    const coin = (address: string, amount: bigint, transactionId: string, age: number) => ({
+      address, outpoint: { transactionId, index: 0 }, utxoEntry: { amount: amount.toString(), blockDaaScore: String(DAA - age) },
+    })
+    const broadcasts = () => vi.mocked(global.fetch).mock.calls.filter(([url]) => String(url).endsWith('/transactions')).map(([, init]) => JSON.parse(String(init!.body)))
+
+    it('opens numbers only for the funded pot it signed, and shoots only after the trigger', async () => {
+      const playing = await reachPlaying()
       await push(playing)
-      expect(messages('covenant:reveal')).toHaveLength(0)
-      await push({ ...playing, fired: 1 })
-      expect(messages('covenant:reveal')).toHaveLength(0) // the server says funded, the network does not
-      potCoins = [{ utxoEntry: { amount: '5000000000', blockDaaScore: String(DAA - 200) } }]
-      await push({ ...playing, fired: 1 })
-      await waitFor(() => expect(record().potVerified).toBe(true))
-      await push({ ...playing, fired: 1 })
-      expect(messages('covenant:reveal')[0].payload).toEqual({ roomId: ROOM_ID, round: 1, shard: shardOf(record().secret, 1) })
+      expect(messages('covenant:open')).toHaveLength(0) // the server says funded, the network does not
+      const pot = buildPot(playing.terms!)
+      potCoins = [coin(pot.pots[0].address, pot.amount, playing.joinId!, 200)]
+      await push(playing)
+      await waitFor(() => expect(record().potTxid).toBe(playing.joinId))
+      await push(playing)
+      expect(messages('covenant:open')[0].payload).toEqual({ roomId: ROOM_ID, number: numberOf(record().secret, 0) })
+
+      const round: CovenantState = { ...playing, open: { openings: [numberOf(record().secret, 0), numberOf(OTHER, 0)], house: [numberOf(HOUSE, 1)], shots: [] } }
+      await push(round)
+      expect(messages('covenant:shot')).toHaveLength(0)
+      await push({ ...round, fired: 1 })
+      expect(messages('covenant:shot')[0].payload).toEqual({ roomId: ROOM_ID, round: 1, number: numberOf(record().secret, 1) })
+      expect(broadcasts()).toHaveLength(0)
+    })
+
+    it('tells everyone who missed their shot, and does not answer for a player who was away', async () => {
+      const playing = await reachPlaying()
+      const pot = buildPot(playing.terms!)
+      localStorage.setItem(Object.keys(localStorage).find((k) => k.startsWith('lucky-covenant:'))!, JSON.stringify({ ...record(), potTxid: playing.joinId }))
+      potCoins = [coin(pot.missed[0].address, pot.amount - STEP_FEE, 'd'.repeat(64), 50)]
+      await push({ ...playing, fired: 1, missed: 1 })
+      expect(await screen.findByText('You missed your shot')).toBeInTheDocument()
+      expect(broadcasts()).toHaveLength(0)
+    })
+
+    it('pays the survivors itself when the server never does', async () => {
+      const playing = await reachPlaying()
+      const pot = buildPot(playing.terms!)
+      localStorage.setItem(Object.keys(localStorage).find((k) => k.startsWith('lucky-covenant:'))!, JSON.stringify({ ...record(), potTxid: playing.joinId }))
+      potCoins = [coin(pot.missed[1].address, pot.amount - STEP_FEE, 'd'.repeat(64), ANSWER_WINDOW + 700)]
+      await push({ ...playing, fired: 2, missed: 2 })
+      expect(await screen.findByText('Seat 2 missed their shot')).toBeInTheDocument()
+      await waitFor(() => expect(broadcasts().length).toBeGreaterThan(0))
+      expect(broadcasts()[0].transaction.inputs[0]).toMatchObject({ sequence: ANSWER_WINDOW, previousOutpoint: { transactionId: 'd'.repeat(64), index: 0 } })
     })
 
     it('stops after a declined wallet request until the player tries again', async () => {

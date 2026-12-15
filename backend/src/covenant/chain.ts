@@ -1,17 +1,18 @@
 // ABOUTME: The few chain operations covenant games need, behind an interface so tests can run whole games offline.
 // ABOUTME: The real implementation uses kaspa-wasm and the shared RPC connection.
 
-import { config } from '../config.js'
+import { config, covenant } from '../config.js'
 import { kaspaClient } from '../crypto/kaspa-client.js'
 import { walletManager } from '../crypto/wallet.js'
 import type { Outpoint } from '../../../shared/covenant/protocol.js'
 
 export interface Coin extends Outpoint {
   amount: bigint
+  blockDaaScore: number
 }
 
 export interface TxSpec {
-  inputs: Array<Outpoint & { signatureScript: string; sigOpCount: number; amount?: bigint; scriptHex?: string; address?: string }>
+  inputs: Array<Outpoint & { signatureScript: string; sigOpCount: number; sequence?: bigint; amount?: bigint; scriptHex?: string; address?: string }>
   outputs: Array<{ scriptHex: string; value: bigint }>
   lockTime: bigint
 }
@@ -21,6 +22,8 @@ export interface Chain {
   coins(address: string): Promise<Coin[]>
   transactionId(tx: TxSpec): Promise<string>
   submit(tx: TxSpec): Promise<string>
+  /** The signature script of a confirmed transaction's first input, or null while it cannot be read. */
+  signatureScript(transactionId: string): Promise<string | null>
   /** Signature script for one bot input. `joinOnly` commits to the outputs and this input alone (0x81). */
   signAsBot(tx: TxSpec, input: number, botId: string, joinOnly: boolean): Promise<string>
 }
@@ -38,7 +41,7 @@ async function toWasm(spec: TxSpec): Promise<any> {
     inputs: spec.inputs.map((i) => ({
       previousOutpoint: { transactionId: i.transactionId, index: i.index },
       signatureScript: i.signatureScript,
-      sequence: 0n,
+      sequence: i.sequence ?? 0n,
       sigOpCount: i.sigOpCount,
       ...(i.amount !== undefined && {
         utxo: {
@@ -72,6 +75,7 @@ export const kaspaChain: Chain = {
       transactionId: u.outpoint.transactionId,
       index: u.outpoint.index,
       amount: BigInt(u.amount),
+      blockDaaScore: Number(u.blockDaaScore),
     }))
   },
 
@@ -83,6 +87,14 @@ export const kaspaChain: Chain = {
     const transaction = await toWasm(spec)
     const { transactionId } = await kaspaClient.getRpcClient().submitTransaction({ transaction, allowOrphan: false })
     return transactionId
+  },
+
+  async signatureScript(transactionId) {
+    // Nodes do not index transactions, so this one lookup uses the public API.
+    const response = await fetch(`${covenant.kaspaApiUrl}/transactions/${transactionId}?inputs=true&outputs=false`, { signal: AbortSignal.timeout(10_000) })
+    if (!response.ok) return null
+    const { inputs } = (await response.json()) as { inputs?: Array<{ signature_script?: string }> }
+    return inputs?.[0]?.signature_script ?? null
   },
 
   async signAsBot(spec, input, botId, joinOnly) {

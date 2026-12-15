@@ -23,6 +23,7 @@ import { formatKAS, calculatePayouts } from '../../../lib/format'
 import { transactionIdFrom } from '../../../lib/wallet-result'
 import { acceptOffer, useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
 import type { CovenantState } from '../../../../shared/covenant/protocol'
+import { shooterSeat } from '../../../../shared/covenant/pot'
 import config from '../../../lib/config'
 
 function getSeatStatus(
@@ -61,43 +62,36 @@ const COVENANT_PHASE_COPY: Record<SeatPhase, { title: string; body: string }> = 
   },
   'wallet-sign': {
     title: 'Step 2 of 2: sign the pot',
-    body: 'Keep this page open until the game ends. If you leave before your numbers are opened, you can lose your stake.',
+    body: 'Keep this page open. If you are not here when it is your turn to shoot, you lose your stake.',
   },
   signed: {
     title: 'Pot signed. Waiting for confirmation...',
-    body: 'Keep this page open until the game ends. If you leave before your numbers are opened, you can lose your stake.',
+    body: 'Keep this page open. If you are not here when it is your turn to shoot, you lose your stake.',
   },
 }
 
 function abortedCopy(state: CovenantState | null): string {
   if (!config.deposit.covenant) return 'This room was aborted. Refunds have been processed.'
-  if (state?.result?.kind === 'forfeit') {
-    return 'A player stopped responding. Everyone who stayed got their stake back, minus the network fee. The missing stake was burned.'
-  }
+  if (state?.result?.kind === 'calledOff') return 'Not everyone was here at the start. Every player got their stake back, minus the network fee.'
   if (state?.result?.kind === 'refund') return 'The game could not finish. Every player got their stake back, minus the network fee.'
   return 'The room closed before the pot was funded. Your KAS never left your wallet.'
 }
 
-/** Shown only when a round has been stuck on someone's numbers for a while. */
-function CovenantStall({ state, mySeat }: { state: CovenantState | null; mySeat: number | undefined }) {
-  const waiting = state?.stage === 'playing' ? state.waitingFor : []
-  const key = waiting.length ? `${state!.open.server.length}:${waiting.join()}` : ''
-  const [stuck, setStuck] = useState('')
-  useEffect(() => {
-    if (!key) return
-    const timer = setTimeout(() => setStuck(key), 10_000)
-    return () => clearTimeout(timer)
-  }, [key])
-  if (!key || stuck !== key) return null
-  const names = waiting.map((i) => (i === mySeat ? 'you' : `seat ${i + 1}`)).join(', ')
+/** Shown while a shooter who was not there is being paid out to the others. */
+function MissedShot({ state, mySeat }: { state: CovenantState | null; mySeat: number | undefined }) {
+  if (state?.stage !== 'playing' || !state.missed) return null
+  const seat = shooterSeat(state.seats.length, state.missed)
+  const mine = seat === mySeat
   return (
-    <Card className="border-gold/30 bg-gold-muted">
+    <Card className="border-blood/30 bg-blood-muted" data-testid="covenant-missed-shot">
       <CardContent>
-        <p className="text-gold font-mono text-sm uppercase tracking-wider text-center">Waiting for {names}</p>
+        <p className="text-blood-light font-mono text-sm uppercase tracking-wider text-center">
+          {mine ? 'You missed your shot' : `Seat ${seat + 1} missed their shot`}
+        </p>
         <p className="text-ash text-xs text-center mt-2">
-          {state!.releaseRequested
-            ? 'Closing the game now. Keep this page open so your stake comes back to you.'
-            : 'Keep this page open. If they do not return within about 20 minutes, the game closes and you get your stake back.'}
+          {mine
+            ? 'You were not connected when it was your turn. Your stake goes to the survivors.'
+            : 'They were not here when it was their turn, so they lose. The survivors are paid in about 2 minutes.'}
         </p>
       </CardContent>
     </Card>
@@ -848,7 +842,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
           </Card>
         )}
 
-        <CovenantStall state={covenant.state} mySeat={mySeat?.index} />
+        <MissedShot state={covenant.state} mySeat={mySeat?.index} />
 
         {!config.deposit.covenant && isInRoom && !mySeat?.confirmed && !joining && !depositSent && room.state !== 'ABORTED' && (
           <Card className={depositFailed ? "border-blood/30 bg-blood-muted" : "border-gold/30 bg-gold-muted"}>
@@ -1078,7 +1072,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                             </div>
                           </div>
                           <span className={`font-display tracking-wider ${round.died ? 'text-blood-light' : 'text-alive-light'}`}>
-                            {round.died ? 'BANG!' : 'click'}
+                            {covenant.state?.missed === round.index + 1 ? 'MISSED SHOT' : round.died ? 'BANG!' : 'click'}
                           </span>
                         </div>
                       )

@@ -1,12 +1,13 @@
 // ABOUTME: Plays the covenant side of a seat: prepares the entry coin, checks the pot before signing, and opens
-// ABOUTME: this player's shards round by round. The secret stays in this browser until each shard is due.
+// ABOUTME: this player's numbers when they are due. It also watches the pot itself, in case the server stops or lies.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  COVENANT_COMMIT, COVENANT_ERROR, COVENANT_RELEASE, COVENANT_REVEAL, COVENANT_SIGNED, COVENANT_STATE, COVENANT_SYNC,
-  joinTransaction, nextAction, potIsFunded, rejectTerms, releaseIsDue, sameTerms, type Agreement, type CovenantState, type PlayerRecord,
+  COVENANT_COMMIT, COVENANT_ERROR, COVENANT_OPEN, COVENANT_SHOT, COVENANT_SIGNED, COVENANT_STATE, COVENANT_SYNC,
+  joinTransaction, nextAction, potIsFunded, rejectTerms, restTransaction, sameTerms, stepIn, watchedAddresses,
+  type Agreement, type ChainCoin, type CovenantState, type PlayerRecord,
 } from '../../shared/covenant/protocol'
-import { SECRET_BYTES, buildPot } from '../../shared/covenant/pot'
+import { SECRET_BYTES, buildPot, deathRound } from '../../shared/covenant/pot'
 import { seatInput } from '../../shared/covenant/amounts'
 import { toHex } from '../../shared/covenant/bytes'
 import config from '../lib/config'
@@ -32,6 +33,9 @@ interface Options {
 
 const SYNC_MS = 5000
 const RESEND_MS = 15_000
+const WATCH_MS = 10_000
+/** Browsers slow timers in background tabs to once a minute; a longer gap means this player was away. */
+const AWAY_MS = 75_000
 
 const storageKey = (roomId: string, address: string) => `lucky-covenant:${config.network}:${roomId}:${address}`
 
@@ -68,11 +72,24 @@ export function acceptOffer(roomId: string, address: string, offer: Offer): Play
   return record
 }
 
-async function coinsAt(address: string): Promise<Array<{ amount: bigint; blockDaaScore: number }>> {
-  const response = await fetch(`${config.kaspaApi.baseUrl}/addresses/${address}/utxos`, { cache: 'no-store' })
+async function coinsAt(addresses: string[]): Promise<ChainCoin[]> {
+  const response = await fetch(`${config.kaspaApi.baseUrl}/addresses/utxos`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ addresses }), cache: 'no-store',
+  })
   if (!response.ok) throw new Error('The Kaspa network check is unavailable')
-  const coins = (await response.json()) as Array<{ utxoEntry: { amount: string; blockDaaScore: string } }>
-  return coins.map(({ utxoEntry }) => ({ amount: BigInt(utxoEntry.amount), blockDaaScore: Number(utxoEntry.blockDaaScore) }))
+  const coins = (await response.json()) as Array<{
+    address: string
+    outpoint: { transactionId: string; index: number }
+    utxoEntry: { amount: string; blockDaaScore: string }
+  }>
+  return coins.map(({ address, outpoint, utxoEntry }) => ({
+    address, transactionId: outpoint.transactionId, index: outpoint.index ?? 0,
+    amount: BigInt(utxoEntry.amount), blockDaaScore: Number(utxoEntry.blockDaaScore),
+  }))
+}
+
+async function broadcast(body: ReturnType<typeof restTransaction>): Promise<void> {
+  await fetch(`${config.kaspaApi.baseUrl}/transactions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 }
 
 async function independentDaaScore(): Promise<number> {
@@ -109,7 +126,7 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
     try {
       // Quick-match players land here already seated, so the first offer shown is the one they accepted.
       const record = acceptOffer(roomId, address, room)
-      const action = nextAction(current, address, record, Date.now())
+      const action = nextAction(current, address, record)
       if (action.kind === 'fund') {
         if (halted.current) return
         const { stake, seats } = record.agreed!
@@ -138,22 +155,20 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         const seat = current.seats.findIndex((s) => s.address === address)
         const join = joinTransaction(buildPot(terms), current.seats.map((s) => s.coin!), current.joinId!)
         const signatureScript = await signJoin(JSON.stringify(join), seat)
-        saveRecord(roomId, address, { ...record, terms, signedAt: Date.now(), signature: signatureScript })
+        saveRecord(roomId, address, { ...record, terms, signature: signatureScript })
         send(COVENANT_SIGNED, 'sign', { signatureScript })
         setPhase('signed')
       } else if (action.kind === 'verify-pot') {
-        // An outage here only delays the reveal; the next sync tries again.
+        // An outage here only delays the first number; the next sync tries again.
         const pot = buildPot(record.terms!)
-        const checks = await Promise.all([coinsAt(pot.address), independentDaaScore()]).catch(() => null)
-        if (!checks || !potIsFunded(pot, checks[0], checks[1])) return
-        saveRecord(roomId, address, { ...record, potVerified: true })
+        const checks = await Promise.all([coinsAt([pot.pots[0].address]), independentDaaScore()]).catch(() => null)
+        if (!checks || !potIsFunded(pot, current.potTxid!, checks[0], checks[1])) return
+        saveRecord(roomId, address, { ...record, potTxid: current.potTxid! })
         ws.send(COVENANT_SYNC, { roomId })
-      } else if (action.kind === 'reveal') {
-        send(COVENANT_REVEAL, `reveal-${action.round}`, { round: action.round, shard: action.shard })
-      } else if (action.kind === 'release') {
-        const daaScore = await independentDaaScore().catch(() => 0)
-        if (!releaseIsDue(record.terms!, daaScore)) return
-        send(COVENANT_RELEASE, 'release', { secret: action.secret })
+      } else if (action.kind === 'open') {
+        send(COVENANT_OPEN, 'open', { number: action.number })
+      } else if (action.kind === 'shoot') {
+        send(COVENANT_SHOT, `shot-${action.round}`, { round: action.round, number: action.number })
       } else if (current.seats.some((s) => s.address === address && s.signed)) {
         setPhase('signed')
       }
@@ -191,7 +206,49 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
     }
   }, [enabled, ws.connected, ws.send, ws.subscribe, roomId, address, seated])
 
-  // The browser opens this player's numbers, so closing it mid-game can cost the stake.
+  // Watch the pot through the public API, not the game server. If this player is reported missing while they are
+  // here, or the server stops, the browser sends the transaction itself.
+  const latest = useRef(state)
+  latest.current = state
+  const playing = enabled && seated && state?.stage === 'playing'
+  useEffect(() => {
+    if (!playing || !address) return
+    let onlineSince: number | null = null
+    let decidedSince: number | null = null
+    let lastCheck = 0
+    let checking = false
+    const away = () => (onlineSince = null)
+    const watch = async () => {
+      const record = loadRecord(roomId, address)
+      if (checking || !record?.terms || !record.potTxid) return
+      checking = true
+      try {
+        const pot = buildPot(record.terms)
+        const [coins, daaScore] = await Promise.all([coinsAt(watchedAddresses(pot)), independentDaaScore()])
+        if (Date.now() - lastCheck > AWAY_MS) away()
+        lastCheck = Date.now()
+        onlineSince ??= daaScore
+        const open = latest.current!.open
+        if (deathRound(open) !== null) decidedSince ??= daaScore
+        const seat = record.terms.payoutAddresses.indexOf(address)
+        const move = stepIn({ pot, joinId: record.potTxid, secret: record.secret, seat, open }, coins, { daaScore, onlineSince, decidedSince })
+        if (move) await broadcast(restTransaction(move.coin, move.spend))
+      } catch {
+        away()
+      } finally {
+        checking = false
+      }
+    }
+    void watch()
+    const timer = setInterval(() => void watch(), WATCH_MS)
+    window.addEventListener('offline', away)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('offline', away)
+    }
+  }, [playing, address, roomId])
+
+  // The browser takes this player's shots, so closing it mid-game can cost the stake.
   const atRisk = enabled && seated && state !== null && (state.stage === 'playing' || phase === 'signed') && state.stage !== 'closed'
   useEffect(() => {
     if (!atRisk) return

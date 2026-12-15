@@ -57,11 +57,13 @@ export const gameTimings = {
 // the server never holds them. Delays are in DAA score, which advances by 10 per second.
 export const covenant = {
   enabled: getEnvBoolean('COVENANT_ENABLED', false),
-  forfeitDelayDaa: getEnvNumber('COVENANT_FORFEIT_DELAY_DAA', 9_000), // 15 min: close without a missing player
+  openingWindowSeconds: getEnvNumber('COVENANT_OPENING_WINDOW_SECONDS', 90), // before the first shot; then stakes go back
+  shotWindowSeconds: getEnvNumber('COVENANT_SHOT_WINDOW_SECONDS', 20), // after the trigger; then the shooter has lost
   refundDelayDaa: getEnvNumber('COVENANT_REFUND_DELAY_DAA', 45_000), // 75 min: anyone may refund everyone
   potDepthDaa: getEnvNumber('COVENANT_POT_DEPTH_DAA', 120), // 12 s: players' browsers want 10 s on top of the pot
   lobbyTimeoutSeconds: getEnvNumber('COVENANT_LOBBY_TIMEOUT_SECONDS', 900),
   fundingTimeoutSeconds: getEnvNumber('COVENANT_FUNDING_TIMEOUT_SECONDS', 180),
+  kaspaApiUrl: getEnv('KASPA_API_URL', getEnv('NETWORK', Network.TESTNET) === Network.MAINNET ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'),
 }
 
 export const config: Config & { botsEnabled: boolean; covenantEnabled: boolean } = {

@@ -27,7 +27,7 @@ import { CovenantGames } from '../covenant/covenant-games.js'
 import { kaspaChain } from '../covenant/chain.js'
 import { sqliteGameStore } from '../covenant/game-store.js'
 import { COVENANT_STATE, type CovenantState } from '../../../shared/covenant/protocol.js'
-import { shooterSeat } from '../../../shared/covenant/pot.js'
+import { deathRound, shooterSeat } from '../../../shared/covenant/pot.js'
 import type { WSServer } from '../ws/websocket-server.js'
 import { logger, logRoomEvent, logUserAction } from '../utils/logger.js'
 
@@ -81,7 +81,8 @@ export class RoomManager {
       {
         network: config.network,
         houseAddress: config.treasuryAddress,
-        forfeitDelay: covenant.forfeitDelayDaa,
+        openingWindowMs: covenant.openingWindowSeconds * 1000,
+        shotWindowMs: covenant.shotWindowSeconds * 1000,
         refundDelay: covenant.refundDelayDaa,
       },
       {
@@ -449,7 +450,7 @@ export class RoomManager {
     }
 
     if (room.state === RoomState.PLAYING && this.covenant) {
-      // Leaving cannot change a covenant game: the player's seat is settled by their reveals.
+      // Leaving cannot change a covenant game: a player who is gone when it is their turn to shoot loses.
       return
     }
 
@@ -616,11 +617,11 @@ export class RoomManager {
     void this.lockRoom(roomId)
   }
 
-  /** The pot was spent. A payout ends the room normally; anything else ends it as aborted. */
+  /** The pot was spent. Paying survivors ends the room normally; returning stakes ends it as aborted. */
   private handleCovenantClosed(roomId: string, result: NonNullable<CovenantState['result']>): void {
     const room = store.getRoom(roomId)
     if (!room) return
-    if (result.kind === 'resolve') {
+    if (result.kind === 'resolve' || result.kind === 'missed') {
       store.updateRoom(roomId, { payoutTxId: result.txid ?? 'settled' })
       if (room.state !== RoomState.SETTLED && !this.runningLoops.has(roomId)) {
         const pot = this.covenant!.potOf(roomId)!
@@ -640,7 +641,7 @@ export class RoomManager {
   /** Marks a decided game as settled when no loop is left to do it (after a restart). */
   private recordCovenantResult(roomId: string, state: CovenantState, survivorSompi: bigint): void {
     const room = store.getRoom(roomId)!
-    const rounds = state.open.seats[state.seats.length - 1].length
+    const rounds = deathRound(state.open) ?? state.missed ?? 1
     const victim = room.rounds.find((r) => r.died)?.shooterSeatIndex ?? shooterSeat(state.seats.length, rounds)
     for (const seat of room.seats) {
       store.updateSeat(roomId, seat.index, { alive: seat.index !== victim })
@@ -788,7 +789,7 @@ export class RoomManager {
 
   private resumeGame(roomId: string): void {
     this.runGameLoop(roomId).catch((error) => {
-      // The pot is funded; the watcher will still settle, forfeit or refund it.
+      // The pot is funded; the watcher will still settle or refund it.
       logger.error('Resumed game loop stopped', { roomId, error: error?.message || String(error) })
     })
   }
@@ -808,12 +809,13 @@ export class RoomManager {
   }
 
   /**
-   * One covenant game. Each round: the house opens its shard, the shooter pulls, then every player opens
-   * theirs; the opened shards alone decide the shot. Resumes at the first unplayed round after a restart.
+   * One covenant game. Each round: the house opens its number, the shooter pulls and opens theirs, and those
+   * decide the shot. A shooter who is not there loses. Resumes at the first unplayed round after a restart.
    */
   private async runCovenantLoop(roomId: string): Promise<void> {
     const games = this.covenant!
     const seats = store.getRoom(roomId)?.seats.length ?? 0
+    if (!(await games.ready(roomId))) return
     for (let roundIndex = store.getRoom(roomId)!.rounds.length; ; roundIndex++) {
       const room = store.getRoom(roomId)!
       if (room.rounds.some((r) => r.died)) break
@@ -823,7 +825,7 @@ export class RoomManager {
         blockHash: '', serverSeed: '', clientSeeds: [], chambers: [],
       }, roundIndex + 1)
       const shot = await games.fire(roomId, roundIndex + 1)
-      if (!shot) return // closed by forfeit or refund; handleCovenantClosed has told everyone
+      if (!shot) return // closed by a refund; handleCovenantClosed has told everyone
       this.recordShot(roomId, shooter.index, roundIndex, shot.died, shot.randomness)
       await new Promise((resolve) => setTimeout(resolve, 1500))
       if (shot.died) break

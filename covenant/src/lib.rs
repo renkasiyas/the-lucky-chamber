@@ -1,17 +1,23 @@
-// ABOUTME: The Lucky Chamber pot contract: SilverScript generator, payout table and a reference outcome oracle.
+// ABOUTME: The Lucky Chamber pot contracts: SilverScript generator, payout table and a reference outcome oracle.
 // ABOUTME: See covenant/README.md for the protocol. Nothing here holds keys or touches the network.
 
+use kaspa_txscript::pay_to_script_hash_script;
 use kaspa_txscript::script_builder::ScriptBuilder;
 use sha2::{Digest, Sha256};
 use silverscript_lang::ast::Expr;
-use silverscript_lang::compiler::{CompileOptions, CompiledContract, compile_contract};
+use silverscript_lang::compiler::{CompileOptions, compile_contract};
+use std::collections::BTreeMap;
 
-/// The cylinder always has six chambers and one bullet, whatever the player count.
+/// The cylinder has six chambers and one bullet. If five shots click, the sixth player is dead without a draw.
 pub const ROUNDS: usize = 6;
+/// Shots that are actually drawn.
+pub const DRAWS: usize = ROUNDS - 1;
 pub const SHARD: usize = 32;
 pub const MIN_SEATS: usize = 2;
 pub const MAX_SEATS: usize = 6;
 pub const HOUSE_BPS: i64 = 500;
+/// How long a shooter reported missing has to answer on chain, in DAA score (10 per second): 2 minutes.
+pub const ANSWER_WINDOW: i64 = 1_200;
 
 pub fn sha256(d: &[u8]) -> [u8; 32] {
     Sha256::digest(d).into()
@@ -21,178 +27,387 @@ pub fn blake2b256(d: &[u8]) -> [u8; 32] {
     blake2b_simd::Params::new().hash_length(32).hash(d).as_bytes().try_into().unwrap()
 }
 
-/// Every value baked into one pot.
+/// The seat that shoots in `round` (1-based).
+pub fn shooter(n: usize, round: usize) -> usize {
+    (round - 1) % n
+}
+
+/// Six 32-byte numbers. A player's first one is opened before the first shot and mixed into every draw; number k
+/// is that player's draw for round k, used only in rounds where they shoot. The house's first one calls a game off.
 #[derive(Clone, Debug)]
-pub struct Pot {
-    pub server_commit: [u8; 32],
-    pub commits: Vec<[u8; 32]>,
-    /// version (2 bytes, big endian) followed by the script, as introspection returns it
-    pub payout_spks: Vec<Vec<u8>>,
-    pub house_spk: Vec<u8>,
-    pub burn_spk: Vec<u8>,
-    pub ctx: [u8; 32],
-    pub amounts: Amounts,
-    /// forfeit_daa[m - 1] = first DAA score at which m revealing players may forfeit the others
-    pub forfeit_daa: Vec<i64>,
-    pub refund_daa: i64,
-}
+pub struct Secret(pub Vec<u8>);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Amounts {
-    pub survivor: i64,
-    pub house: i64,
-    pub own_stake: i64,
-    /// burn[m - 1] = burned when m players revealed
-    pub burn: Vec<i64>,
-}
-
-impl Amounts {
-    pub fn new(n: usize, stake: i64, fee: i64) -> Self {
-        let distributable = n as i64 * stake - fee;
-        let cut = distributable * HOUSE_BPS / 10_000;
-        let survivor = (distributable - cut) / (n as i64 - 1);
-        let house = distributable - survivor * (n as i64 - 1);
-        let own_stake = distributable / n as i64;
-        let burn = (1..n as i64).map(|m| distributable - m * own_stake).collect();
-        Self { survivor, house, own_stake, burn }
+impl Secret {
+    pub fn shard(&self, i: usize) -> &[u8] {
+        &self.0[i * SHARD..(i + 1) * SHARD]
+    }
+    pub fn hashes(&self) -> Vec<[u8; 32]> {
+        (0..ROUNDS).map(|i| sha256(self.shard(i))).collect()
     }
 }
 
-/// Seats in `mask`, ascending.
-pub fn seats_of(mask: u32, n: usize) -> Vec<usize> {
-    (0..n).filter(|s| mask & (1 << s) != 0).collect()
+/// Everything that defines one game.
+#[derive(Clone, Debug)]
+pub struct Pot {
+    pub server_hashes: Vec<[u8; 32]>,
+    pub seat_hashes: Vec<Vec<[u8; 32]>>,
+    /// version (2 bytes, big endian) followed by the script, as introspection returns it
+    pub payout_spks: Vec<Vec<u8>>,
+    pub house_spk: Vec<u8>,
+    pub stake: i64,
+    /// network fee of the closing transaction
+    pub settle_fee: i64,
+    /// network fee of reporting a missed shot, and of answering; both come out of the house's share
+    pub step_fee: i64,
+    pub refund_daa: i64,
 }
 
-/// Forfeit masks: every non-empty proper subset of the seats.
-pub fn forfeit_masks(n: usize) -> std::ops::Range<u32> {
-    1..(1u32 << n) - 1
+impl Pot {
+    pub fn n(&self) -> usize {
+        self.seat_hashes.len()
+    }
+    pub fn amount(&self) -> i64 {
+        self.n() as i64 * self.stake
+    }
+    /// What each survivor receives, however the loser was decided.
+    pub fn survivor(&self) -> i64 {
+        let distributable = self.amount() - self.settle_fee;
+        (distributable - distributable * HOUSE_BPS / 10_000) / (self.n() as i64 - 1)
+    }
+    /// The house receives the pot's current value minus this.
+    pub fn held_back(&self) -> i64 {
+        self.settle_fee + (self.n() as i64 - 1) * self.survivor()
+    }
+    /// What each player gets back from a pot holding `value` when the game is called off.
+    pub fn returned(&self, value: i64) -> i64 {
+        (value - self.settle_fee) / self.n() as i64
+    }
 }
 
 fn pay(s: &mut String, index: usize, spk: &str, amount: &str) {
     s.push_str(&format!("    require(tx.outputs[{index}].scriptPubKey == {spk});\n    require(tx.outputs[{index}].value == {amount});\n"));
 }
 
-/// Settles a game that ended in round `death`. It opens only rounds 1..=death, which are public by the time
-/// the shot lands, so no player can block the payout by withholding later reveals.
-fn resolve_entry(n: usize, death: usize) -> String {
-    let who: Vec<String> = std::iter::once("srv".to_string()).chain((0..n).map(|i| format!("p{i}"))).collect();
-    let mut params: Vec<String> = who.iter().map(|w| format!("byte[] h_{w}")).collect();
-    for w in &who {
-        params.extend((1..=death).map(|k| format!("byte[] s_{w}_{k}")));
+fn start(entry: &str, params: &[String]) -> String {
+    let params = params.iter().map(|p| format!("byte[] {p}")).collect::<Vec<_>>().join(", ");
+    format!("  entry {entry}({params}) {{\n    require(this.activeInputIndex == 0);\n")
+}
+
+/// Checks opened numbers against their published hashes: parameter `x_foo` against constant `h_foo`.
+fn open(s: &mut String, names: &[String]) {
+    for x in names {
+        s.push_str(&format!("    require({x}.length == {SHARD});\n    require(sha256({x}) == h_{x});\n"));
     }
-    let mut s = format!("  entry resolve{death}({}) {{\n    require(this.activeInputIndex == 0);\n", params.join(", "));
-    for w in &who {
-        s.push_str(&format!("    require(h_{w}.length == {});\n    require(sha256(h_{w}) == c_{w});\n", ROUNDS * SHARD));
-        for k in 1..=death {
-            let (a, b) = ((k - 1) * SHARD, k * SHARD);
-            s.push_str(&format!(
-                "    require(s_{w}_{k}.length == {SHARD});\n    require(byte[](sha256(s_{w}_{k})) == h_{w}.slice({a}, {b}));\n"
-            ));
-        }
-    }
-    for k in 1..=death.min(ROUNDS - 1) {
-        let column = who.iter().map(|w| format!("s_{w}_{k}")).collect::<Vec<_>>().join(" + ");
-        let op = if k == death { "==" } else { "!=" };
-        s.push_str(&format!(
-            "    int r{k} = int(byte[7](blake2b({column} + byte[](ctx) + byte[](0x0{k})).slice(0, 7)));\n    require(r{k} % {} {op} 0);\n",
-            ROUNDS + 1 - k
-        ));
-    }
-    let victim = (death - 1) % n;
+}
+
+/// Moves the pot, minus one step fee, to the next script.
+fn move_on(s: &mut String, next: &str) {
+    s.push_str("    require(tx.outputs.length == 1);\n");
+    pay(s, 0, next, "tx.inputs[0].value - stepFee");
+    s.push_str("  }\n");
+}
+
+/// Everyone but `victim` splits the pot; the house gets the rest.
+fn pay_survivors(s: &mut String, n: usize, victim: usize) {
     s.push_str(&format!("    require(tx.outputs.length == {n});\n"));
     for (o, seat) in (0..n).filter(|&x| x != victim).enumerate() {
-        pay(&mut s, o, &format!("spk{seat}"), "survivorAmount");
+        pay(s, o, &format!("spk{seat}"), "survivorAmount");
     }
-    pay(&mut s, n - 1, "houseSpk", "houseAmount");
+    pay(s, n - 1, "houseSpk", "tx.inputs[0].value - heldBack");
+    s.push_str("  }\n");
+}
+
+/// Draws round k from the house's number, the shooter's number and every player's opening number.
+fn draw(s: &mut String, n: usize, k: usize, fires: bool) {
+    let mix = (0..n).map(|i| format!("e{i}")).collect::<Vec<_>>().join(" + ");
+    let op = if fires { "==" } else { "!=" };
+    s.push_str(&format!(
+        "    int r{k} = int(byte[7](blake2b(a{k} + s{k} + {mix} + byte[](0x0{k})).slice(0, 7)));\n    require(r{k} % {} {op} 0);\n",
+        ROUNDS + 1 - k
+    ));
+}
+
+fn numbers(n: usize, house: usize, shots: usize) -> Vec<String> {
+    (0..n).map(|i| format!("e{i}")).chain((1..=house).map(|k| format!("a{k}"))).chain((1..=shots).map(|k| format!("s{k}"))).collect()
+}
+
+/// Pays the survivors of a game that ended in round `death`. It needs nothing from players who are not shooting.
+fn resolve_entry(n: usize, death: usize) -> String {
+    let drawn = death.min(DRAWS);
+    let names = numbers(n, drawn, drawn);
+    let mut s = start(&format!("resolve{death}"), &names);
+    open(&mut s, &names);
+    (1..=drawn).for_each(|k| draw(&mut s, n, k, k == death));
+    pay_survivors(&mut s, n, shooter(n, death));
+    s
+}
+
+/// Reports that the shooter of round k did not shoot. The house has opened its number and every earlier shot clicked.
+fn missed_entry(n: usize, k: usize) -> String {
+    let names = numbers(n, k, k - 1);
+    let mut s = start(&format!("missed{k}"), &names);
+    open(&mut s, &names);
+    (1..k).for_each(|j| draw(&mut s, n, j, false));
+    move_on(&mut s, &format!("missedSpk{k}"));
+    s
+}
+
+/// Returns every stake.
+fn return_stakes(mut s: String, n: usize) -> String {
+    s.push_str(&format!("    require(tx.outputs.length == {n});\n"));
+    (0..n).for_each(|seat| pay(&mut s, seat, &format!("spk{seat}"), &format!("(tx.inputs[0].value - settleFee) / {n}")));
     s.push_str("  }\n");
     s
 }
 
-/// Ends a stalled game: the house and every seat in `mask` open all of their rounds and get their own stake
-/// back; the stakes of the seats that did not are burned, so nobody gains from a missing reveal.
-fn forfeit_entry(n: usize, mask: u32) -> String {
-    let seats = seats_of(mask, n);
-    let m = seats.len();
-    let who: Vec<String> = std::iter::once("srv".to_string()).chain(seats.iter().map(|i| format!("p{i}"))).collect();
-    let params: Vec<String> = who.iter().map(|w| format!("byte[] t_{w}")).collect();
-    let mut s = format!(
-        "  entry forfeit{mask}({}) {{\n    require(this.activeInputIndex == 0);\n    require(tx.daa >= forfeitDaa{m});\n",
-        params.join(", ")
-    );
-    for w in &who {
-        s.push_str(&format!("    require(t_{w}.length == {});\n", ROUNDS * SHARD));
-        let hashes = (0..ROUNDS)
-            .map(|k| format!("byte[](sha256(t_{w}.slice({}, {})))", k * SHARD, (k + 1) * SHARD))
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Hash,
+    Bytes,
+    Int,
+    Daa,
+}
+
+/// One script of the game, as source plus its named per-game constants.
+pub struct Contract {
+    pub name: String,
+    source: String,
+    consts: Vec<(String, Kind)>,
+}
+
+impl Contract {
+    fn new(name: String, consts: Vec<(String, Kind)>, body: String) -> Self {
+        let params = consts
+            .iter()
+            .map(|(c, k)| {
+                let ty = match k {
+                    Kind::Hash => "byte[32]",
+                    Kind::Bytes => "byte[]",
+                    Kind::Int | Kind::Daa => "int",
+                };
+                format!("{ty} {c}")
+            })
             .collect::<Vec<_>>()
-            .join(" + ");
-        s.push_str(&format!("    require(sha256({hashes}) == c_{w});\n"));
+            .join(", ");
+        Self { name, source: format!("pragma silverscript ^0.1.0;\n\ncontract LuckyChamber({params}) {{\n{body}}}\n"), consts }
     }
-    s.push_str(&format!("    require(tx.outputs.length == {});\n", m + 1));
-    for (o, seat) in seats.iter().enumerate() {
-        pay(&mut s, o, &format!("spk{seat}"), "ownStakeAmount");
+
+    /// Where the stakes wait. `answered` is the last round whose shooter had to answer a report (0 for none):
+    /// rounds up to it cannot be reported again, so reports cannot go on forever.
+    pub fn pot(n: usize, answered: usize) -> Self {
+        let mut consts: Vec<(String, Kind)> = numbers(n, DRAWS, DRAWS).into_iter().map(|x| (format!("h_{x}"), Kind::Hash)).collect();
+        consts.extend((0..n).map(|i| (format!("spk{i}"), Kind::Bytes)));
+        consts.push(("houseSpk".into(), Kind::Bytes));
+        consts.extend(["survivorAmount", "heldBack", "settleFee"].map(|c| (c.to_string(), Kind::Int)));
+        let mut body: String = (1..=ROUNDS).map(|d| resolve_entry(n, d)).collect();
+        if answered < DRAWS {
+            consts.push(("stepFee".into(), Kind::Int));
+        }
+        for k in answered + 1..=DRAWS {
+            consts.push((format!("missedSpk{k}"), Kind::Bytes));
+            body.push_str(&missed_entry(n, k));
+        }
+        if answered == 0 {
+            consts.push(("h_stop".into(), Kind::Hash));
+            let names = ["stop".to_string()];
+            let mut s = start("callOff", &names);
+            open(&mut s, &names);
+            body.push_str(&return_stakes(s, n));
+        }
+        consts.push(("refundDaa".into(), Kind::Daa));
+        body.push_str(&return_stakes(start("refund", &[]) + "    require(tx.daa >= refundDaa);\n", n));
+        Self::new(format!("pot{n}_{answered}"), consts, body)
     }
-    pay(&mut s, m, "burnSpk", &format!("burnAmount{m}"));
-    s.push_str("  }\n");
-    s
+
+    /// The shooter of round k was reported missing. They can still shoot during the window, which puts the game
+    /// back; after it, they have lost.
+    pub fn missed(n: usize, k: usize) -> Self {
+        let victim = shooter(n, k);
+        let mut consts: Vec<(String, Kind)> = (0..n).filter(|&i| i != victim).map(|i| (format!("spk{i}"), Kind::Bytes)).collect();
+        consts.extend([("houseSpk".to_string(), Kind::Bytes), (format!("h_s{k}"), Kind::Hash), ("backSpk".into(), Kind::Bytes)]);
+        consts.extend(["survivorAmount", "heldBack", "stepFee"].map(|c| (c.to_string(), Kind::Int)));
+        let mut body = start("payout", &[]);
+        body.push_str(&format!("    require(this.ageDaa >= {ANSWER_WINDOW});\n"));
+        pay_survivors(&mut body, n, victim);
+        let names = [format!("s{k}")];
+        let mut s = start("answer", &names);
+        open(&mut s, &names);
+        move_on(&mut s, "backSpk");
+        Self::new(format!("missed{n}_{k}"), consts, body + &s)
+    }
+
+    pub fn compile(&self, values: &Values) -> (Vec<u8>, Vec<(String, [u8; 4])>) {
+        let args: Vec<Expr> = self
+            .consts
+            .iter()
+            .map(|(c, k)| match (&values[c], k) {
+                (Value::Bytes(b), Kind::Hash) => b.clone().into(),
+                (Value::Bytes(b), _) => Expr::dynamic_bytes(b.clone()),
+                (Value::Int(i), _) => (*i).into(),
+            })
+            .collect();
+        let out = compile_contract(&self.source, &args, CompileOptions::default()).unwrap_or_else(|e| panic!("{}: {e}", self.name));
+        (out.bytecode.clone(), out.dispatch_tags.iter().map(|(k, v)| (k.clone(), *v)).collect())
+    }
+
+    /// Compiles once with marker constants and cuts them out, so a pot can be built without a compiler.
+    pub fn template(&self) -> Template {
+        let mark = |c: &str| sha256(format!("lucky-chamber sentinel {c}").as_bytes());
+        let int = |c: &str| i64::from_le_bytes(mark(c)[..8].try_into().unwrap()) & 0x3fff_ffff_ffff_ffff | 0x2000_0000_0000_0000;
+        let values: Values = self
+            .consts
+            .iter()
+            .map(|(c, k)| {
+                let v = match k {
+                    Kind::Hash => Value::Bytes(mark(c).to_vec()),
+                    Kind::Bytes => Value::Bytes([vec![0, 0, 0x20], mark(c).to_vec(), vec![0xac]].concat()),
+                    Kind::Int => Value::Int(int(c)),
+                    // the compiler only accepts DAA scores below the lock-time threshold
+                    Kind::Daa => Value::Int(300_000_000_000 + int(c) % 190_000_000_000),
+                };
+                (c.clone(), v)
+            })
+            .collect();
+        let (code, tags) = self.compile(&values);
+        let pushes: Vec<(&String, Vec<u8>)> = values.iter().map(|(c, v)| (c, v.push())).collect();
+        let (mut parts, mut slots, mut start, mut at) = (vec![], vec![], 0, 0);
+        while at < code.len() {
+            match pushes.iter().find(|(_, p)| code[at..].starts_with(p)) {
+                Some((name, p)) => {
+                    parts.push(code[start..at].to_vec());
+                    slots.push(name.to_string());
+                    at += p.len();
+                    start = at;
+                }
+                None => at += 1,
+            }
+        }
+        parts.push(code[start..].to_vec());
+        for (name, _) in &pushes {
+            assert!(slots.contains(name), "{}: constant {name} was not found in the compiled script", self.name);
+        }
+        Template { parts, slots, tags }
+    }
 }
 
-/// Last resort: after the refund deadline anyone can return every stake.
-fn refund_entry(n: usize) -> String {
-    let mut s = format!(
-        "  entry refund() {{\n    require(this.activeInputIndex == 0);\n    require(tx.daa >= refundDaa);\n    require(tx.outputs.length == {n});\n"
-    );
-    for seat in 0..n {
-        pay(&mut s, seat, &format!("spk{seat}"), "ownStakeAmount");
-    }
-    s.push_str("  }\n");
-    s
+#[derive(Clone, Debug)]
+pub enum Value {
+    Bytes(Vec<u8>),
+    Int(i64),
 }
 
-pub fn source(n: usize) -> String {
+impl Value {
+    /// The bytes the compiler emits for this constant.
+    pub fn push(&self) -> Vec<u8> {
+        match self {
+            Value::Bytes(b) => push(b),
+            Value::Int(i) => push_int(*i),
+        }
+    }
+}
+
+pub type Values = BTreeMap<String, Value>;
+
+/// A compiled contract with its per-game constants cut out. `parts[i]` is literal script, then slot `slots[i]`.
+pub struct Template {
+    pub parts: Vec<Vec<u8>>,
+    pub slots: Vec<String>,
+    pub tags: Vec<(String, [u8; 4])>,
+}
+
+impl Template {
+    pub fn fill(&self, values: &Values) -> Vec<u8> {
+        let mut out = self.parts[0].clone();
+        for (slot, part) in self.slots.iter().zip(&self.parts[1..]) {
+            out.extend(values[slot].push());
+            out.extend(part);
+        }
+        out
+    }
+    pub fn tag(&self, entry: &str) -> [u8; 4] {
+        self.tags.iter().find(|(name, _)| name == entry).unwrap_or_else(|| panic!("no entry {entry}")).1
+    }
+}
+
+/// The script public key that pays to `redeem`, as introspection returns it.
+pub fn spk_of(redeem: &[u8]) -> Vec<u8> {
+    let spk = pay_to_script_hash_script(redeem);
+    [spk.version().to_be_bytes().to_vec(), spk.script().to_vec()].concat()
+}
+
+/// Every script one game can reach: `pots[answered]` and `missed[k - 1]`.
+pub struct Scripts {
+    pub pots: Vec<Vec<u8>>,
+    pub missed: Vec<Vec<u8>>,
+}
+
+pub struct Templates {
+    pub pots: Vec<Template>,
+    pub missed: Vec<Template>,
+}
+
+pub fn templates(n: usize) -> Templates {
     assert!((MIN_SEATS..=MAX_SEATS).contains(&n), "unsupported seat count {n}");
-    let mut params = vec!["byte[32] c_srv".to_string()];
-    params.extend((0..n).map(|i| format!("byte[32] c_p{i}")));
-    params.extend((0..n).map(|i| format!("byte[] spk{i}")));
-    params.extend(["byte[] houseSpk", "byte[] burnSpk", "byte[32] ctx"].map(String::from));
-    params.extend(["int survivorAmount", "int houseAmount", "int ownStakeAmount"].map(String::from));
-    params.extend((1..n).map(|m| format!("int burnAmount{m}")));
-    params.extend((1..n).map(|m| format!("int forfeitDaa{m}")));
-    params.push("int refundDaa".to_string());
-
-    let mut s = format!("pragma silverscript ^0.1.0;\n\ncontract LuckyChamber({}) {{\n", params.join(", "));
-    for death in 1..=ROUNDS {
-        s.push_str(&resolve_entry(n, death));
+    Templates {
+        pots: (0..=DRAWS).map(|a| Contract::pot(n, a).template()).collect(),
+        missed: (1..=DRAWS).map(|k| Contract::missed(n, k).template()).collect(),
     }
-    for mask in forfeit_masks(n) {
-        s.push_str(&forfeit_entry(n, mask));
-    }
-    s.push_str(&refund_entry(n));
-    s.push_str("}\n");
-    s
 }
 
 impl Pot {
-    pub fn n(&self) -> usize {
-        self.commits.len()
+    /// Constants shared by every script; the links between scripts are added in `scripts`.
+    pub fn values(&self) -> Values {
+        let n = self.n();
+        let mut v = Values::new();
+        let mut hash = |name: String, h: &[u8; 32]| drop(v.insert(name, Value::Bytes(h.to_vec())));
+        hash("h_stop".into(), &self.server_hashes[0]);
+        for k in 1..=DRAWS {
+            hash(format!("h_a{k}"), &self.server_hashes[k]);
+            hash(format!("h_s{k}"), &self.seat_hashes[shooter(n, k)][k]);
+        }
+        for i in 0..n {
+            hash(format!("h_e{i}"), &self.seat_hashes[i][0]);
+        }
+        for i in 0..n {
+            v.insert(format!("spk{i}"), Value::Bytes(self.payout_spks[i].clone()));
+        }
+        v.insert("houseSpk".into(), Value::Bytes(self.house_spk.clone()));
+        v.insert("survivorAmount".into(), Value::Int(self.survivor()));
+        v.insert("heldBack".into(), Value::Int(self.held_back()));
+        v.insert("settleFee".into(), Value::Int(self.settle_fee));
+        v.insert("stepFee".into(), Value::Int(self.step_fee));
+        v.insert("refundDaa".into(), Value::Int(self.refund_daa));
+        v
     }
 
-    pub fn args(&self) -> Vec<Expr<'static>> {
-        let mut a: Vec<Expr> = vec![self.server_commit.to_vec().into()];
-        a.extend(self.commits.iter().map(|c| Expr::from(c.to_vec())));
-        a.extend(self.payout_spks.iter().map(|s| Expr::dynamic_bytes(s.clone())));
-        a.push(Expr::dynamic_bytes(self.house_spk.clone()));
-        a.push(Expr::dynamic_bytes(self.burn_spk.clone()));
-        a.push(self.ctx.to_vec().into());
-        a.extend([self.amounts.survivor, self.amounts.house, self.amounts.own_stake].map(Expr::from));
-        a.extend(self.amounts.burn.iter().map(|&b| Expr::from(b)));
-        a.extend(self.forfeit_daa.iter().map(|&d| Expr::from(d)));
-        a.push(self.refund_daa.into());
-        a
+    /// Builds the scripts from the last round back, because each one names the scripts it can move to.
+    pub fn scripts(&self, mut fill: impl FnMut(Step, &Values) -> Vec<u8>) -> Scripts {
+        let mut v = self.values();
+        let mut pots = vec![fill(Step::Pot(DRAWS), &v)];
+        let mut missed = vec![];
+        for k in (1..=DRAWS).rev() {
+            v.insert("backSpk".into(), Value::Bytes(spk_of(pots.last().unwrap())));
+            missed.push(fill(Step::Missed(k), &v));
+            v.insert(format!("missedSpk{k}"), Value::Bytes(spk_of(missed.last().unwrap())));
+            pots.push(fill(Step::Pot(k - 1), &v));
+        }
+        pots.reverse();
+        missed.reverse();
+        Scripts { pots, missed }
     }
 
-    pub fn compile<'a>(&self, source: &'a str) -> CompiledContract<'a> {
-        compile_contract(source, &self.args(), CompileOptions::default()).unwrap_or_else(|e| panic!("compile: {e}"))
+    pub fn fill(&self, t: &Templates) -> Scripts {
+        self.scripts(|step, v| match step {
+            Step::Pot(a) => t.pots[a].fill(v),
+            Step::Missed(k) => t.missed[k - 1].fill(v),
+        })
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum Step {
+    Pot(usize),
+    Missed(usize),
 }
 
 /// `data` pushed the way the compiler pushes constants and the signature script pushes arguments.
@@ -204,28 +419,11 @@ pub fn push_int(v: i64) -> Vec<u8> {
     ScriptBuilder::new().add_i64(v).expect("push int").drain()
 }
 
-/// One participant's secret: six 32-byte shards, one per round.
-#[derive(Clone, Debug)]
-pub struct Secret(pub Vec<u8>);
-
-impl Secret {
-    pub fn shard(&self, round: usize) -> &[u8] {
-        &self.0[(round - 1) * SHARD..round * SHARD]
-    }
-    pub fn hashes(&self) -> Vec<u8> {
-        (1..=ROUNDS).flat_map(|k| sha256(self.shard(k))).collect()
-    }
-    pub fn commit(&self) -> [u8; 32] {
-        sha256(&self.hashes())
-    }
-}
-
 /// Reference outcome, written independently of the contract: the round in which the gun fires.
-pub fn death_round(server: &Secret, seats: &[Secret], ctx: &[u8]) -> usize {
-    for k in 1..ROUNDS {
-        let mut pre = server.shard(k).to_vec();
-        seats.iter().for_each(|s| pre.extend_from_slice(s.shard(k)));
-        pre.extend_from_slice(ctx);
+pub fn death_round(server: &Secret, seats: &[Secret]) -> usize {
+    for k in 1..=DRAWS {
+        let mut pre = [server.shard(k), seats[shooter(seats.len(), k)].shard(k)].concat();
+        seats.iter().for_each(|s| pre.extend_from_slice(s.shard(0)));
         pre.push(k as u8);
         let d = blake2b256(&pre);
         // 7-byte little-endian signed magnitude; the sign does not affect divisibility
@@ -237,94 +435,6 @@ pub fn death_round(server: &Secret, seats: &[Secret], ctx: &[u8]) -> usize {
     ROUNDS
 }
 
-/// The burn output is P2SH of a lone OP_RETURN: a standard output whose only redeem script always fails.
-pub const BURN_REDEEM: [u8; 1] = [0x6a];
-
-/// A compiled pot with its per-game constants cut out. `parts[i]` is literal script, then slot `slots[i]`.
-pub struct Template {
-    pub parts: Vec<Vec<u8>>,
-    pub slots: Vec<String>,
-    pub tags: Vec<(String, [u8; 4])>,
-}
-
-impl Pot {
-    /// (slot name, the bytes the compiler emits for that constant)
-    pub fn slot_pushes(&self) -> Vec<(String, Vec<u8>)> {
-        let n = self.n();
-        let mut v = vec![("serverCommit".to_string(), push(&self.server_commit))];
-        v.extend((0..n).map(|i| (format!("commit{i}"), push(&self.commits[i]))));
-        v.extend((0..n).map(|i| (format!("payoutSpk{i}"), push(&self.payout_spks[i]))));
-        v.push(("houseSpk".into(), push(&self.house_spk)));
-        v.push(("burnSpk".into(), push(&self.burn_spk)));
-        v.push(("ctx".into(), push(&self.ctx)));
-        v.push(("survivorAmount".into(), push_int(self.amounts.survivor)));
-        v.push(("houseAmount".into(), push_int(self.amounts.house)));
-        v.push(("ownStakeAmount".into(), push_int(self.amounts.own_stake)));
-        v.extend((1..n).map(|m| (format!("burnAmount{m}"), push_int(self.amounts.burn[m - 1]))));
-        v.extend((1..n).map(|m| (format!("forfeitDaa{m}"), push_int(self.forfeit_daa[m - 1]))));
-        v.push(("refundDaa".into(), push_int(self.refund_daa)));
-        v
-    }
-
-    fn sentinel(n: usize) -> Self {
-        let mark = |label: &str, i: usize| sha256(format!("lucky-chamber sentinel {label} {i}").as_bytes());
-        let spk = |i: usize| [vec![0, 0, 0x20], mark("spk", i).to_vec(), vec![0xac]].concat();
-        let int = |i: usize| i64::from_le_bytes(mark("int", i)[..8].try_into().unwrap()) & 0x3fff_ffff_ffff_ffff | 0x2000_0000_0000_0000;
-        // the compiler only accepts DAA scores below the lock-time threshold
-        let daa = |i: usize| 300_000_000_000 + int(i) % 190_000_000_000;
-        Pot {
-            server_commit: mark("server", 0),
-            commits: (0..n).map(|i| mark("commit", i)).collect(),
-            payout_spks: (0..n).map(spk).collect(),
-            house_spk: spk(100),
-            burn_spk: spk(101),
-            ctx: mark("ctx", 0),
-            amounts: Amounts { survivor: int(0), house: int(1), own_stake: int(2), burn: (1..n).map(|m| int(10 + m)).collect() },
-            forfeit_daa: (1..n).map(|m| daa(20 + m)).collect(),
-            refund_daa: daa(3),
-        }
-    }
-}
-
-pub fn template(n: usize) -> Template {
-    let pot = Pot::sentinel(n);
-    let src = source(n);
-    let compiled = pot.compile(&src);
-    let pushes = pot.slot_pushes();
-    let (mut parts, mut slots, mut start, mut at) = (vec![], vec![], 0, 0);
-    while at < compiled.bytecode.len() {
-        match pushes.iter().find(|(_, p)| compiled.bytecode[at..].starts_with(p)) {
-            Some((name, p)) => {
-                parts.push(compiled.bytecode[start..at].to_vec());
-                slots.push(name.clone());
-                at += p.len();
-                start = at;
-            }
-            None => at += 1,
-        }
-    }
-    parts.push(compiled.bytecode[start..].to_vec());
-    for (name, _) in &pushes {
-        assert!(slots.contains(name), "constant {name} was not found in the compiled script");
-    }
-    Template { parts, slots, tags: compiled.dispatch_tags.iter().map(|(k, v)| (k.clone(), *v)).collect() }
-}
-
-impl Template {
-    pub fn fill(&self, pot: &Pot) -> Vec<u8> {
-        let pushes = pot.slot_pushes();
-        let mut out = self.parts[0].clone();
-        for (slot, part) in self.slots.iter().zip(&self.parts[1..]) {
-            out.extend(&pushes.iter().find(|(name, _)| name == slot).expect("slot").1);
-            out.extend(part);
-        }
-        out
-    }
-    pub fn tag(&self, entry: &str) -> [u8; 4] {
-        self.tags.iter().find(|(name, _)| name == entry).unwrap_or_else(|| panic!("no entry {entry}")).1
-    }
-}
-
 /// Signature-script arguments, in declaration order, followed by the entry's dispatch tag.
 pub fn sig_script(template: &Template, entry: &str, args: &[Vec<u8>]) -> Vec<u8> {
     let mut s: Vec<u8> = args.iter().flat_map(|a| push(a)).collect();
@@ -332,15 +442,10 @@ pub fn sig_script(template: &Template, entry: &str, args: &[Vec<u8>]) -> Vec<u8>
     s
 }
 
-pub fn resolve_args(death: usize, server: &Secret, seats: &[Secret]) -> Vec<Vec<u8>> {
-    let who: Vec<&Secret> = std::iter::once(server).chain(seats).collect();
-    let mut args: Vec<Vec<u8>> = who.iter().map(|s| s.hashes()).collect();
-    for s in who {
-        args.extend((1..=death).map(|k| s.shard(k).to_vec()));
-    }
+/// Every opening number, the house's first `house` draws and the shooters' first `shots` draws.
+pub fn open_numbers(server: &Secret, seats: &[Secret], house: usize, shots: usize) -> Vec<Vec<u8>> {
+    let mut args: Vec<Vec<u8>> = seats.iter().map(|s| s.shard(0).to_vec()).collect();
+    args.extend((1..=house).map(|k| server.shard(k).to_vec()));
+    args.extend((1..=shots).map(|k| seats[shooter(seats.len(), k)].shard(k).to_vec()));
     args
-}
-
-pub fn forfeit_args(mask: u32, server: &Secret, seats: &[Secret]) -> Vec<Vec<u8>> {
-    std::iter::once(server.0.clone()).chain(seats_of(mask, seats.len()).into_iter().map(|i| seats[i].0.clone())).collect()
 }

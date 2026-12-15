@@ -1,15 +1,18 @@
 // ABOUTME: Live TN10 acceptance for covenant pots: starts the built server with a throwaway wallet and plays real
-// ABOUTME: rounds (payout at 2, 4, 5 and 6 seats, stall and burn, refund, server kill) using the browser's rules.
-// Run from backend/: npm run build && npx tsx ../scripts/covenant-live.ts <work-dir> <funder-env-file> [scenario...]
+// ABOUTME: games (payouts, server kill, missed shot, false report, call-off, refund without the server) by the browser's rules.
+// Run from backend/: npm run build && npx tsx ../scripts/covenant-live.ts <work-dir> <funder-env-file> [scenario... | sweep]
 
 import { spawn, type ChildProcess } from 'child_process'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { createRequire } from 'module'
-import { buildPot, deathRound, shardHashes, shooterSeat } from '../shared/covenant/pot.ts'
+import { buildPot, deathRound, shooterSeat } from '../shared/covenant/pot.ts'
 import { seatInput } from '../shared/covenant/amounts.ts'
-import { joinTransaction, nextAction, potIsFunded, rejectTerms, releaseIsDue, type CovenantState, type PlayerRecord } from '../shared/covenant/protocol.ts'
+import {
+  joinTransaction, nextAction, potIsFunded, rejectTerms, restTransaction, stepIn, watchedAddresses,
+  type ChainCoin, type CovenantState, type PlayerRecord,
+} from '../shared/covenant/protocol.ts'
 
 const require = createRequire(path.resolve('package.json'))
 const wasm = require('kaspa-wasm')
@@ -20,6 +23,7 @@ const NETWORK = 'testnet-10'
 const PORT = 14201
 const STAKE_KAS = 25
 const API = `http://127.0.0.1:${PORT}/api`
+const KASPA_API = 'https://api-tn10.kaspa.org'
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a)
 
@@ -71,11 +75,23 @@ async function startServer() {
     env: {
       PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'test', NETWORK, PORT: String(PORT), WALLET_MNEMONIC: mnemonic,
       TREASURY_ADDRESS: TREASURY, DB_PATH: path.join(workDir, 'game.db'), BOTS_ENABLED: 'true', COVENANT_ENABLED: 'true',
-      COVENANT_FORFEIT_DELAY_DAA: '3600', COVENANT_REFUND_DELAY_DAA: '6600',
+      COVENANT_REFUND_DELAY_DAA: '12300', COVENANT_OPENING_WINDOW_SECONDS: '60',
     },
   })
   await waitFor('server health', 60_000, () => fetch(`${API}/health`).then((r) => r.ok, () => false))
 }
+
+// The same public API calls the browser makes.
+const post = (route: string, body: unknown) =>
+  fetch(KASPA_API + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+async function coinsAt(addresses: string[]): Promise<ChainCoin[]> {
+  const coins = (await (await post('/addresses/utxos', { addresses })).json()) as any[]
+  return coins.map((c) => ({
+    address: c.address, transactionId: c.outpoint.transactionId, index: c.outpoint.index ?? 0,
+    amount: BigInt(c.utxoEntry.amount), blockDaaScore: Number(c.utxoEntry.blockDaaScore),
+  }))
+}
+const publicDaa = async () => Number(((await (await fetch(`${KASPA_API}/info/blockdag`)).json()) as any).virtualDaaScore)
 
 // ── players ──────────────────────────────────────────────────────────────────
 
@@ -87,9 +103,33 @@ class Player {
   private busy = false
   private sent = new Map<string, number>()
   private timer: NodeJS.Timeout | null = null
-  constructor(private key: any, private silent = false) {
+  private onlineSince: number | null = null
+  private decidedSince: number | null = null
+  private watcher = setInterval(() => void this.watch().catch((err) => log('watch failed', err?.message)), 10_000)
+  /**
+   * gone: leaves once the pot is signed. unheard: online, but their shots never reach the server.
+   * absent: never opens their first number.
+   */
+  constructor(private key: any, private role: 'plays' | 'gone' | 'unheard' | 'absent' = 'plays') {
     this.address = addressOf(key)
   }
+
+  private async watch() {
+    const { record, state } = this
+    if (this.role === 'gone' || this.role === 'absent' || !record?.terms || !record.potTxid || !state) return
+    const pot = buildPot(record.terms)
+    const [coins, daaScore] = await Promise.all([coinsAt(watchedAddresses(pot)), publicDaa()])
+    this.onlineSince ??= daaScore
+    if (deathRound(state.open) !== null) this.decidedSince ??= daaScore
+    const seat = record.terms.payoutAddresses.indexOf(this.address)
+    const clock = { daaScore, onlineSince: this.onlineSince, decidedSince: this.decidedSince }
+    const move = stepIn({ pot, joinId: record.potTxid, secret: record.secret, seat, open: state.open }, coins, clock)
+    if (!move) return
+    const reply = (await (await post('/transactions', restTransaction(move.coin, move.spend))).json()) as any
+    log('browser sent', move.spend.entry, reply.transactionId ?? reply.error ?? JSON.stringify(reply))
+    if (reply.transactionId) this.stepped.push(`${move.spend.entry}:${reply.transactionId}`)
+  }
+  stepped: string[] = []
 
   connect(roomId: string | null, onOpen: () => void) {
     this.ws = new WebSocket(`ws://127.0.0.1:${PORT + 1}`)
@@ -117,6 +157,7 @@ class Player {
   private closed = false
   close() {
     this.closed = true
+    clearInterval(this.watcher)
     this.ws.close()
   }
   emit(event: string, payload: unknown) {
@@ -135,10 +176,10 @@ class Player {
     try {
       const { roomId } = state
       this.record ??= { secret: crypto.randomBytes(192).toString('hex'), agreed: { stake: String(STAKE_KAS * 1e8), houseBps: 500, seats: state.seats.length } }
-      const action = nextAction(state, this.address, this.record, Date.now())
+      const action = nextAction(state, this.address, this.record)
       if (action.kind === 'fund') {
         this.record.coinTxid = await send(this.key, [{ address: this.address, amount: BigInt(state.seatInput) }])
-      } else if (action.kind === 'commit') this.once('covenant:commit', 'commit', { roomId, hashes: shardHashes(this.record!.secret) })
+      } else if (action.kind === 'commit') this.once('covenant:commit', 'commit', { roomId, hashes: action.hashes })
       else if (action.kind === 'sign') {
         const { virtualDaaScore } = await rpc.getServerInfo()
         const refusal = rejectTerms(state, this.record!, {
@@ -149,19 +190,18 @@ class Player {
         const tx = wasm.Transaction.deserializeFromSafeJSON(JSON.stringify(join))
         const seat = state.seats.findIndex((s) => s.address === this.address)
         this.record!.terms = state.terms!
-        this.record!.signedAt = Date.now()
         this.once('covenant:signed', 'sign', { roomId, signatureScript: wasm.createInputSignature(tx, seat, this.key, wasm.SighashType.AllAnyOneCanPay) })
-      } else if (this.silent) return
+      } else if (this.role === 'absent') return
       else if (action.kind === 'verify-pot') {
-        // The same public API and response shape the browser uses.
         const pot = buildPot(this.record.terms!)
-        const get = async (path: string) => (await fetch(`https://api-tn10.kaspa.org${path}`)).json() as Promise<any>
-        const [coins, dag] = await Promise.all([get(`/addresses/${pot.address}/utxos`), get('/info/blockdag')])
-        const seen = coins.map((c: any) => ({ amount: BigInt(c.utxoEntry.amount), blockDaaScore: Number(c.utxoEntry.blockDaaScore) }))
-        if (potIsFunded(pot, seen, Number(dag.virtualDaaScore))) this.record.potVerified = true
+        const [coins, daaScore] = await Promise.all([coinsAt([pot.pots[0].address]), publicDaa()])
+        if (potIsFunded(pot, state.potTxid!, coins, daaScore)) this.record.potTxid = state.potTxid!
+      } else if (action.kind === 'open') {
+        this.once('covenant:open', 'open', { roomId, number: action.number })
+        if (this.role === 'gone') setTimeout(() => this.close(), 1000)
+      } else if (action.kind === 'shoot' && this.role === 'plays') {
+        this.once('covenant:shot', `shot${action.round}`, { roomId, round: action.round, number: action.number })
       }
-      else if (action.kind === 'reveal') this.once('covenant:reveal', `reveal${action.round}`, { roomId, round: action.round, shard: action.shard })
-      else if (action.kind === 'release' && releaseIsDue(this.record.terms!, Number((await rpc.getServerInfo()).virtualDaaScore))) this.once('covenant:release', 'release', { roomId, secret: action.secret })
     } catch (err: any) {
       log('player error', this.address.slice(-6), err?.message ?? String(err))
     } finally {
@@ -171,7 +211,8 @@ class Player {
 }
 
 let nextKey = 0
-const player = (silent = false) => new Player(keyAt(`m/44'/111111'/1'/0/${nextKey++}`), silent)
+const player = (role?: ConstructorParameters<typeof Player>[1]) => new Player(playerKey(nextKey++), role)
+const playerKey = (i: number) => keyAt(`m/44'/111111'/1'/0/${i}`)
 
 async function seat(players: Player[]): Promise<string> {
   const res = await fetch(`${API}/rooms`, {
@@ -191,64 +232,87 @@ const roomOf = async (id: string) => fetch(`${API}/rooms/${id}`).then(async (r) 
 const closedState = (p: Player, minutes = 5) =>
   waitFor('pot to close', minutes * 60_000, () => p.state?.stage === 'closed' && p.state.result?.txid && p.state)
 
-async function checkPaid(name: string, state: CovenantState, kind: string) {
-  if (state.result!.kind !== kind) throw new Error(`${name}: closed by ${state.result!.kind}, expected ${kind}`)
+/** Checks every seat's payout on chain, whoever sent the closing transaction. */
+async function checkPaid(name: string, state: CovenantState, kind: string, close = state.result?.txid) {
+  if (state.result && state.result.kind !== kind) throw new Error(`${name}: closed by ${state.result.kind}, expected ${kind}`)
   const pot = buildPot(state.terms!)
-  await waitFor(`${name}: pot spent`, 60_000, async () => (await utxos(pot.address)).length === 0)
-  const txid = state.result!.txid!
-  const death = deathRound(pot, state.open)
+  const addresses = watchedAddresses(pot)
+  await waitFor(`${name}: stakes spent`, 60_000, async () => (await rpc.getUtxosByAddresses({ addresses })).entries.length === 0)
+  const victim = kind === 'missed' ? shooterSeat(pot.seats, state.missed!) : kind === 'resolve' ? shooterSeat(pot.seats, deathRound(state.open)!) : -1
+  const back = (pot.amount - BigInt(pot.terms.settleFee)) / BigInt(pot.seats)
+  const expected = state.seats.map((_, i) => (victim < 0 ? back : i === victim ? 0n : pot.survivorAmount))
   const got = async (address: string) =>
-    (await utxos(address)).filter((e) => e.outpoint.transactionId === txid).reduce((n, e) => n + BigInt(e.amount), 0n)
-  const victim = death === null ? -1 : shooterSeat(pot.seats, death)
-  const expected = pot.payoutScripts.map((_, i) => {
-    if (kind === 'resolve') return i === victim ? 0n : pot.survivorAmount
-    return kind === 'refund' || state.seats[i].address !== silentAddress ? pot.ownStakeAmount : 0n
-  })
-  await waitFor(`${name}: payouts on chain`, 60_000, async () => {
-    const paid = await Promise.all(state.seats.map((s) => got(s.address)))
-    return paid.every((v, i) => v === expected[i])
-  })
-  log(`PASS ${name}`, JSON.stringify({ seats: pot.seats, kind, death, pot: pot.address, join: state.potTxid, close: txid, paid: expected.map(String) }))
+    (await utxos(address)).filter((e) => e.outpoint.transactionId === close).reduce((n, e) => n + BigInt(e.amount), 0n)
+  await waitFor(`${name}: payouts on chain`, 60_000, async () => (await Promise.all(state.seats.map((s) => got(s.address)))).every((v, i) => v === expected[i]))
+  log(`PASS ${name}`, JSON.stringify({ seats: pot.seats, kind, victim, pot: pot.pots[0].address, join: state.potTxid, close, paid: expected.map(String) }))
 }
-let silentAddress = ''
+async function checkRoom(name: string, state: CovenantState, expected: string) {
+  const room = await waitFor(`${name}: room ${expected}`, 60_000, async () => {
+    const r = await roomOf(state.roomId)
+    return r?.state === expected && r
+  })
+  if (expected === 'SETTLED') log(`${name}: room settled, dead seats`, room.seats.filter((s: any) => !s.alive).map((s: any) => s.index), 'payout', room.payoutTxId)
+}
 
 // ── scenarios ────────────────────────────────────────────────────────────────
 
-const scenarios: Record<string, () => Promise<void>> = {
-  async resolve2() { await playOut('resolve2', [player(), player()]) },
-  async resolve4() { await playOut('resolve4', Array.from({ length: 4 }, () => player())) },
-  async bots6() {
+const scenarios: Record<string, [players: number, run: () => Promise<void>]> = {
+  resolve2: [2, () => playOut('resolve2', [player(), player()])],
+  resolve3: [3, () => playOut('resolve3', Array.from({ length: 3 }, () => player()))],
+  resolve4: [4, () => playOut('resolve4', Array.from({ length: 4 }, () => player()))],
+  bots6: [1, async () => {
     const p = player()
     p.connect(null, () => p.emit('join_queue', { mode: 'REGULAR', seatPrice: STAKE_KAS, walletAddress: p.address, wantsBots: true }))
     await finish('bots6', [p])
-  },
-  async restart5() {
+  }],
+  restart5: [5, async () => {
     const players = Array.from({ length: 5 }, () => player())
-    const id = await seat(players)
-    await waitFor('first shot', 180_000, async () => (await roomOf(id))?.state === 'PLAYING')
+    await seat(players)
+    await waitFor('first shot', 180_000, () => (players[0].state?.open.house.length ?? 0) > 0)
     server.kill('SIGKILL')
-    log('restart5: server killed in round', (players[0].state?.open.server.length ?? 0) || 1)
+    log('restart5: server killed in round', players[0].state!.open.house.length)
     await sleep(3000)
     await startServer()
     await finish('restart5', players)
-  },
-  async forfeit3() {
-    const players = [player(), player(), player(true)]
-    silentAddress = players[2].address
+  }],
+  missed3: [3, async () => {
+    const players = [player('gone'), player(), player()]
     await seat(players)
-    await checkPaid('forfeit3', await closedState(players[0], 20), 'forfeit')
-    players.forEach((p) => p.close())
-  },
-  async refund2() {
-    const players = [player(true), player(true)]
-    silentAddress = ''
+    await finish('missed3', players.slice(1), 'missed')
+  }],
+  framed2: [2, async () => {
+    const players = [player('unheard'), player()]
     await seat(players)
-    await checkPaid('refund2', await closedState(players[0], 25), 'refund')
+    const state = await closedState(players[1], 10)
+    if (!players[0].stepped.some((s) => s.startsWith('answer'))) throw new Error('the reported player never had to answer')
+    await checkPaid('framed2', state, 'resolve')
     players.forEach((p) => p.close())
-  },
+  }],
+  calledOff3: [3, async () => {
+    const players = [player(), player(), player('absent')]
+    await seat(players)
+    const state = await closedState(players[0])
+    await checkPaid('calledOff3', state, 'calledOff')
+    await checkRoom('calledOff3', state, 'ABORTED')
+    players.forEach((p) => p.close())
+  }],
+  // The server dies for good mid-game: the players' own browsers return the stakes.
+  refund2: [2, async () => {
+    const players = [player(), player()]
+    await seat(players)
+    await waitFor('first round', 180_000, () => (players[0].state?.open.house.length ?? 0) > 0)
+    server.kill('SIGKILL')
+    const sent = await waitFor('a browser to act', 30 * 60_000, () => players.flatMap((p) => p.stepped)[0])
+    const [entry, txid] = sent.split(':')
+    await checkPaid('refund2', players[0].state!, entry.startsWith('resolve') ? 'resolve' : entry, txid)
+    players.forEach((p) => p.close())
+    await startServer()
+  }],
 }
-async function finish(name: string, players: Player[]) {
-  await checkPaid(name, await closedState(players[0], 8), 'resolve')
+async function finish(name: string, players: Player[], kind = 'resolve') {
+  const state = await closedState(players[0], 12)
+  await checkPaid(name, state, kind)
+  await checkRoom(name, state, 'SETTLED')
   players.forEach((p) => p.close())
 }
 async function playOut(name: string, players: Player[]) {
@@ -263,27 +327,50 @@ async function main() {
   log('reserve', addressOf(funder), 'holds', Number(await balance(addressOf(funder))) / 1e8, 'TKAS')
   if (only[0] === 'balance') return rpc.disconnect()
 
-  const playerKeys = Array.from({ length: 17 }, (_, i) => keyAt(`m/44'/111111'/1'/0/${i}`))
-  const botKeys = Array.from({ length: 5 }, (_, i) => botKey(`bot${i + 1}`))
   const want = 2_700_000_000n
-  if (want < seatInput(BigInt(STAKE_KAS * 1e8), 2)) throw new Error('funding too small')
-  const short = []
-  for (const key of [...playerKeys, ...botKeys]) if ((await balance(addressOf(key))) < want) short.push({ address: addressOf(key), amount: want })
-  if (short.length) log('funded', short.length, 'wallets in', await send(funder, short))
-  await waitFor('funding', 60_000, async () => !short.length || (await balance(short.at(-1)!.address)) >= want)
+  const testKeys = [
+    ...Array.from({ length: 17 }, (_, i) => playerKey(i)), ...Array.from({ length: 5 }, (_, i) => botKey(`bot${i + 1}`)), keyAt(`m/44'/111111'/9'/0/0`),
+  ]
+  const sweep = async () => {
+    for (const key of testKeys) {
+      const from = addressOf(key)
+      const entries = await utxos(from)
+      if (!entries.length) continue
+      const { transactions } = await wasm.createTransactions({ entries, outputs: [], changeAddress: addressOf(funder), priorityFee: 0n, networkId: NETWORK })
+      for (const tx of transactions) {
+        tx.sign([key])
+        await tx.submit(rpc)
+      }
+    }
+    await sleep(5000)
+    log('swept; reserve holds', Number(await balance(addressOf(funder))) / 1e8, 'TKAS')
+  }
+  if (only[0] === 'sweep') return sweep().then(() => rpc.disconnect())
+  const fund = async (keys: any[]) => {
+    const short = []
+    for (const key of keys) if ((await balance(addressOf(key))) < want) short.push({ address: addressOf(key), amount: want })
+    if (!short.length) return
+    log('funded', short.length, 'wallets in', await send(funder, short))
+    await waitFor('funding', 60_000, async () => (await balance(short.at(-1)!.address)) >= want)
+  }
 
   await startServer()
   const failed: string[] = []
-  for (const [name, run] of Object.entries(scenarios)) {
+  for (const [name, [seats, run]] of Object.entries(scenarios)) {
     if (only.length && !only.includes(name)) continue
     log('start', name)
+    await sweep()
+    nextKey = 0
+    if (name === 'bots6') await fund(testKeys.slice(17, 22))
+    await fund(testKeys.slice(0, seats))
     await run().catch((err) => {
       failed.push(name)
       log(`FAIL ${name}:`, err?.message ?? String(err))
     })
   }
   server.kill('SIGTERM')
-  log(failed.length ? `FAILED: ${failed.join(', ')}` : 'ALL PASSED', 'house received', Number(await balance(TREASURY)) / 1e8)
+  await sweep()
+  log(failed.length ? `FAILED: ${failed.join(', ')}` : 'ALL PASSED')
   process.exit(failed.length ? 1 : 0)
 }
 main().catch((err) => {

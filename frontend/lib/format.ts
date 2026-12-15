@@ -2,7 +2,7 @@
 // ABOUTME: Provides consistent truncation and display formatting
 
 import config from './config'
-import { potAmounts, settleFee } from '../../shared/covenant/amounts'
+import { SETTLE_FEE, survivorAmount } from '../../shared/covenant/amounts'
 
 /**
  * Truncates a blockchain address for display
@@ -72,12 +72,13 @@ export function calculatePayouts(
 
   // Covenant pots pay the network fee out of the pot and always have exactly one loser.
   if (config.deposit.covenant && confirmedCount >= 2 && confirmedCount <= 6) {
-    const amounts = potAmounts(confirmedCount, BigInt(seatPriceSompi), settleFee(confirmedCount), Math.round(houseCutPercent * 100))
+    const each = Number(survivorAmount(confirmedCount, BigInt(seatPriceSompi), Math.round(houseCutPercent * 100)))
+    const paid = each * (confirmedCount - 1)
     return {
       pot: potSompi / SOMPI_PER_KAS,
-      houseCut: Number(amounts.houseAmount) / SOMPI_PER_KAS,
-      payoutPool: (Number(amounts.survivorAmount) * (confirmedCount - 1)) / SOMPI_PER_KAS,
-      perSurvivor: Number(amounts.survivorAmount) / SOMPI_PER_KAS,
+      houseCut: (potSompi - Number(SETTLE_FEE) - paid) / SOMPI_PER_KAS,
+      payoutPool: paid / SOMPI_PER_KAS,
+      perSurvivor: each / SOMPI_PER_KAS,
     }
   }
 

@@ -1,22 +1,22 @@
 // ABOUTME: The covenant game as players see it: one public state object, and the rules a player's client
-// ABOUTME: follows before it funds, signs, or opens part of its secret.
+// ABOUTME: follows before it funds, signs, opens a number, or steps in on chain.
 
 import {
-  ROUNDS, buildPot, commitOf, deathRound, shardHashes, shardMatches, shardOf, shooterSeat,
-  type OpenShards, type Pot, type PotTerms,
+  ANSWER_WINDOW, DRAWS, allOpened, answerSpend, deathRound, hashesOf, matches, numberOf, payoutSpend, refundSpend, resolveSpend, shooterSeat,
+  type OpenNumbers, type Place, type Pot, type PotTerms, type Spend,
 } from './pot.ts'
-import { seatInput, settleFee } from './amounts.ts'
+import { SETTLE_FEE, STEP_FEE, seatInput } from './amounts.ts'
 
 export const COVENANT_STATE = 'covenant:state' // server -> client: CovenantState
 export const COVENANT_SYNC = 'covenant:sync' // client -> server: { roomId }
 export const COVENANT_COMMIT = 'covenant:commit' // client -> server: { roomId, hashes }
 export const COVENANT_SIGNED = 'covenant:signed' // client -> server: { roomId, signatureScript }
-export const COVENANT_REVEAL = 'covenant:reveal' // client -> server: { roomId, round, shard }
-export const COVENANT_RELEASE = 'covenant:release' // client -> server: { roomId, secret }
+export const COVENANT_OPEN = 'covenant:open' // client -> server: { roomId, number }
+export const COVENANT_SHOT = 'covenant:shot' // client -> server: { roomId, round, number }
 export const COVENANT_ERROR = 'covenant:error' // server -> client: { roomId, message }
 
 export type Stage =
-  | 'committing' // players fund an exact coin and publish their commitments
+  | 'committing' // players fund an exact coin and publish the hashes of their numbers
   | 'signing' // terms are fixed; players sign the join
   | 'playing' // the pot is funded
   | 'closed' // the pot was spent, or the game was called off before funding
@@ -26,29 +26,28 @@ export interface Outpoint {
   index: number
 }
 
+export type ResultKind =
+  | 'resolve' // a shot decided it
+  | 'missed' // a shooter was not there
+  | 'calledOff' // someone left before the first shot
+  | 'refund' // the deadline passed
+  | 'cancelled' // never funded
+
 export interface CovenantState {
   roomId: string
   stage: Stage
   serverHashes: string[]
-  seats: Array<{
-    index: number
-    address: string
-    hashes: string[] | null
-    coin: Outpoint | null
-    signed: boolean
-  }>
+  seats: Array<{ index: number; address: string; hashes: string[] | null; coin: Outpoint | null; signed: boolean }>
   seatInput: string
   terms: PotTerms | null
   joinId: string | null
   potTxid: string | null
-  open: OpenShards
-  /** rounds whose trigger has been pulled (or timed out): the shooter opens round k once fired >= k */
+  open: OpenNumbers
+  /** rounds whose trigger has been pulled, by the player or by the clock */
   fired: number
-  /** set when a player stopped revealing and the forfeit deadline has passed */
-  releaseRequested: boolean
-  /** seats the current round is waiting for */
-  waitingFor: number[]
-  result: { kind: 'resolve' | 'forfeit' | 'refund' | 'cancelled'; txid: string | null } | null
+  /** the round whose shooter was reported missing, until they answer on chain */
+  missed: number | null
+  result: { kind: ResultKind; txid: string | null } | null
 }
 
 // ── join transaction ─────────────────────────────────────────────────────────
@@ -72,7 +71,7 @@ export function joinTransaction(pot: Pot, coins: Outpoint[], id: string) {
         isCoinbase: false,
       },
     })),
-    outputs: [{ value: pot.amount.toString(), scriptPublicKey: `0000${pot.scriptHex}` }],
+    outputs: [{ value: pot.amount.toString(), scriptPublicKey: `0000${pot.pots[0].scriptHex}` }],
     subnetworkId: '00'.repeat(20),
     lockTime: '0',
     gas: '0',
@@ -94,76 +93,85 @@ export interface PlayerRecord {
   secret: string
   /** the offer the player accepted when they entered; later server data cannot change it */
   agreed?: Agreement
-  /** set once an independent source showed the signed pot funded on chain */
-  potVerified?: boolean
   coinTxid?: string
   terms?: PotTerms
-  signedAt?: number
   /** kept so a lost message is resent instead of asking the wallet again */
   signature?: string
+  /** the join transaction, once an independent source showed it holding the stakes in the signed pot */
+  potTxid?: string
 }
 
-/** The shortest and longest waits (in DAA score, 10 per second) a player accepts. */
-const MIN_FORFEIT_WAIT = 3_000
+/** The shortest and longest waits for a full refund (in DAA score, 10 per second) a player accepts. */
+const MIN_REFUND_WAIT = 12_000
 const MAX_REFUND_WAIT = 144_000
-
-export interface Expected {
-  address: string
-  network: string
-  daaScore: number
-}
-
 /** DAA score a funded pot must have on top of it before a player opens anything (10 seconds). */
 const MIN_POT_DEPTH = 100
 
-/**
- * Is the signed pot really on chain? Until it is, a dishonest server could collect shards, work out the
- * result, and fund the pot only when it likes the answer. `coins` must not come from the game server.
- */
-export function potIsFunded(pot: Pot, coins: Array<{ amount: bigint; blockDaaScore: number }>, daaScore: number): boolean {
-  return coins.some((c) => c.amount === pot.amount && daaScore - c.blockDaaScore >= MIN_POT_DEPTH)
+/** A coin as reported by an independent network source, never by the game server. */
+export interface ChainCoin extends Outpoint {
+  address: string
+  amount: bigint
+  blockDaaScore: number
 }
 
-/** May this player release their whole secret yet? Only once the first forfeit deadline has really passed. */
-export function releaseIsDue(terms: PotTerms, daaScore: number): boolean {
-  return daaScore >= terms.forfeitDaa[terms.forfeitDaa.length - 1]
+/**
+ * Is the signed pot really on chain? Until it is, a dishonest server could collect numbers, work out the
+ * result, and fund the pot only when it likes the answer.
+ */
+export const potIsFunded = (pot: Pot, joinId: string, coins: ChainCoin[], daaScore: number): boolean =>
+  coins.some((c) => c.transactionId === joinId && c.index === 0 && c.address === pot.pots[0].address && c.amount === pot.amount && daaScore - c.blockDaaScore >= MIN_POT_DEPTH)
+
+/**
+ * Finds the stakes among coins at the game's addresses. Anyone can send coins to these addresses, so a coin
+ * counts only with an amount the game can really hold there, and a coin in a pot outranks a reported miss.
+ */
+export function findStakes<C extends ChainCoin>(pot: Pot, joinId: string, coins: C[]): { place: Place; coin: C } | null {
+  const step = BigInt(pot.terms.stepFee)
+  const at = (address: string, steps: number[]) => coins.find((c) => c.address === address && steps.some((n) => c.amount === pot.amount - BigInt(n) * step))
+  const start = coins.find((c) => c.transactionId === joinId && c.index === 0 && c.address === pot.pots[0].address)
+  if (start) return { place: { at: 'pot', answered: 0 }, coin: start }
+  for (let round = 1; round <= DRAWS; round++) {
+    const coin = at(pot.pots[round].address, Array.from({ length: round }, (_, i) => 2 * i + 2))
+    if (coin) return { place: { at: 'pot', answered: round }, coin }
+  }
+  for (let round = 1; round <= DRAWS; round++) {
+    const coin = at(pot.missed[round - 1].address, Array.from({ length: round }, (_, i) => 2 * i + 1))
+    if (coin) return { place: { at: 'missed', round }, coin }
+  }
+  return null
 }
 
 /** Returns why these terms must not be signed, or null when they are exactly what the player agreed to. */
-export function rejectTerms(state: CovenantState, record: PlayerRecord, expected: Expected): string | null {
-  const terms = state.terms
-  const agreed = record.agreed
+export function rejectTerms(
+  state: CovenantState,
+  record: PlayerRecord,
+  expected: { address: string; network: string; daaScore: number }
+): string | null {
+  const { terms } = state
+  const { agreed } = record
   if (!terms) return 'the pot terms are missing'
   if (!agreed) return 'this browser has no record of the offer you accepted'
   if (record.terms && !sameTerms(record.terms, terms)) return 'the pot changed after you signed it'
-  const n = terms.commits.length
+  const n = terms.seatHashes.length
   const mine = state.seats.findIndex((s) => s.address === expected.address)
   if (n !== agreed.seats || state.seats.length !== n) return 'the number of players changed'
   if (mine < 0 || terms.payoutAddresses[mine] !== expected.address) return 'the pot does not pay your address'
-  if (terms.commits[mine] !== commitOf(shardHashes(record.secret))) return 'the pot does not use your commitment'
-  if (new Set(terms.commits).size !== n) return 'two players share a commitment'
-  for (let i = 0; i < n; i++) {
-    const seat = state.seats[i]
-    if (seat.index !== i || terms.payoutAddresses[i] !== seat.address) return 'the seats do not match the pot'
-    if (!seat.hashes || commitOf(seat.hashes) !== terms.commits[i]) return 'a commitment does not match its seat'
-  }
-  if (commitOf(state.serverHashes) !== terms.serverCommit) return 'the house commitment does not match'
+  if (terms.seatHashes[mine].join() !== hashesOf(record.secret).join()) return 'the pot does not use your numbers'
+  if (new Set(terms.seatHashes.map((h) => h[0])).size !== n) return 'two players share a number'
+  if (state.seats.some((s, i) => s.index !== i || s.address !== terms.payoutAddresses[i])) return 'the seats do not match the pot'
   if (terms.network !== expected.network) return 'the pot is on another network'
   if (BigInt(terms.stake) !== BigInt(agreed.stake)) return 'the entry amount changed'
   if (terms.houseBps !== agreed.houseBps) return 'the house cut changed'
-  if (BigInt(terms.fee) !== settleFee(n)) return 'the network fee changed'
-  if (terms.forfeitDaa.length !== n - 1) return 'the deadlines are incomplete'
-  const ordered = [...terms.forfeitDaa].reverse()
-  if (!ordered.every((d, i) => Number.isSafeInteger(d) && (i === 0 || d > ordered[i - 1]))) return 'the deadlines are out of order'
-  if (ordered[0] - expected.daaScore < MIN_FORFEIT_WAIT) return 'the deadlines are too short'
-  if (!Number.isSafeInteger(terms.refundDaa) || terms.refundDaa <= ordered[n - 2]) return 'the refund deadline is too early'
-  if (terms.refundDaa - expected.daaScore > MAX_REFUND_WAIT) return 'the refund deadline is too far away'
+  if (BigInt(terms.settleFee) !== SETTLE_FEE || BigInt(terms.stepFee) !== STEP_FEE) return 'the network fee changed'
+  const wait = terms.refundDaa - expected.daaScore
+  if (!Number.isSafeInteger(terms.refundDaa) || wait < MIN_REFUND_WAIT) return 'the refund deadline is too early'
+  if (wait > MAX_REFUND_WAIT) return 'the refund deadline is too far away'
   return null
 }
 
 export const sameTerms = (a: PotTerms, b: PotTerms) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 const canonical = (t: PotTerms) => [
-  t.network, t.stake, t.fee, t.houseBps, t.serverCommit, t.commits, t.payoutAddresses, t.houseAddress, t.forfeitDaa, t.refundDaa,
+  t.network, t.stake, t.settleFee, t.stepFee, t.houseBps, t.serverHashes, t.seatHashes, t.payoutAddresses, t.houseAddress, t.refundDaa,
 ]
 
 export type PlayerAction =
@@ -172,53 +180,89 @@ export type PlayerAction =
   | { kind: 'commit'; hashes: string[] }
   | { kind: 'sign' }
   | { kind: 'verify-pot' }
-  | { kind: 'reveal'; round: number; shard: string }
-  | { kind: 'release'; secret: string }
-
-/** Time after signing before a player gives up the rest of their secret to close a stalled game. */
-const RELEASE_AFTER_MS = 5 * 60_000
+  | { kind: 'open'; number: string }
+  | { kind: 'shoot'; round: number; number: string }
 
 /** What the player's client should do next. Pure, so reconnecting or reloading simply asks again. */
-export function nextAction(state: CovenantState, address: string, record: PlayerRecord | null, now: number): PlayerAction {
+export function nextAction(state: CovenantState, address: string, record: PlayerRecord | null): PlayerAction {
   const wait: PlayerAction = { kind: 'wait' }
   const me = state.seats.find((s) => s.address === address)
   if (!me || state.stage === 'closed') return wait
   if (state.stage === 'committing') {
     if (!record || !record.coinTxid) return { kind: 'fund' }
-    return me.hashes ? wait : { kind: 'commit', hashes: shardHashes(record.secret) }
+    return me.hashes ? wait : { kind: 'commit', hashes: hashesOf(record.secret) }
   }
   if (!record) return wait
   if (state.stage === 'signing') return me.signed ? wait : { kind: 'sign' }
 
-  // Only ever open a secret for the exact pot this browser checked and signed.
-  if (!state.terms || !record.terms || !sameTerms(state.terms, record.terms) || !state.potTxid) return wait
-  if (!record.potVerified) return { kind: 'verify-pot' }
-  const mySeat = me.index
-  const pot = buildPot(record.terms)
-  for (let round = 1; round <= ROUNDS; round++) {
-    if (state.open.seats[mySeat][round - 1]) {
-      const complete = state.open.server[round - 1] && state.open.seats.every((s) => s[round - 1])
-      if (!complete) break
-      if (deathRound(pot, upTo(state.open, round)) !== null) return wait
-      continue
-    }
-    const shooter = shooterSeat(pot.seats, round)
-    const server = state.open.server[round - 1]
-    if (!server || !shardMatches(state.serverHashes, round, server)) break
-    const shooterShard = state.open.seats[shooter][round - 1]
-    const ready =
-      shooter === mySeat
-        ? state.fired >= round
-        : !!shooterShard && shardMatches(state.seats[shooter].hashes ?? [], round, shooterShard)
-    if (ready) return { kind: 'reveal', round, shard: shardOf(record.secret, round) }
-    break
-  }
-  if (state.releaseRequested && record.signedAt !== undefined && now - record.signedAt >= RELEASE_AFTER_MS) {
-    return { kind: 'release', secret: record.secret }
-  }
+  // Only ever open a number for the exact pot this browser checked and signed.
+  const { terms } = record
+  if (!terms || !state.terms || !sameTerms(state.terms, terms) || !state.potTxid) return wait
+  if (record.potTxid !== state.potTxid) return { kind: 'verify-pot' }
+  if (!state.open.openings[me.index]) return { kind: 'open', number: numberOf(record.secret, 0) }
+  if (!allOpened(state.open) || !state.open.openings.every((e, i) => matches(terms.seatHashes[i][0], e))) return wait
+  const round = state.open.house.length
+  const mine = round >= 1 && round <= DRAWS && shooterSeat(state.seats.length, round) === me.index
+  const due = mine && state.fired >= round && !state.open.shots[round - 1] && state.missed !== round
+  // The house goes first, so it can never react to a player's number.
+  if (due && matches(terms.serverHashes[round], state.open.house[round - 1])) return { kind: 'shoot', round, number: numberOf(record.secret, round) }
   return wait
 }
 
-export function upTo(open: OpenShards, round: number): OpenShards {
-  return { server: open.server.slice(0, round), seats: open.seats.map((s) => s.slice(0, round)) }
+/** Extra time the server gets to act before a player's browser does it instead (one minute). */
+const SERVER_HEAD_START = 600
+/** A browser must have been online this long before a report to dispute it (30 seconds). */
+const ONLINE_BEFORE = 300
+
+/** Every address this player's browser watches during a game. */
+export const watchedAddresses = (pot: Pot) => [...pot.pots, ...pot.missed].map((s) => s.address)
+
+/**
+ * What a player's browser should send to the chain itself, without the server's help: answer a false report, or
+ * finish a game the server left open. `onlineSince` is the DAA score since which this browser has been connected
+ * without a break; a shooter who really was away has lost and does not answer. `decidedSince` is when this browser
+ * first saw the last number of a decided game.
+ */
+export function stepIn(
+  game: { pot: Pot; joinId: string; secret: string; seat: number; open: OpenNumbers },
+  coins: ChainCoin[],
+  clock: { daaScore: number; onlineSince: number | null; decidedSince: number | null }
+): { coin: ChainCoin; spend: Spend } | null {
+  const { pot, seat } = game
+  const found = findStakes(pot, game.joinId, coins)
+  if (!found) return null
+  const { place, coin } = found
+  if (place.at === 'missed') {
+    if (shooterSeat(pot.seats, place.round) === seat) {
+      const wasOnline = clock.onlineSince !== null && clock.onlineSince <= coin.blockDaaScore - ONLINE_BEFORE
+      return wasOnline ? { coin, spend: answerSpend(pot, place.round, coin.amount, numberOf(game.secret, place.round)) } : null
+    }
+    const due = clock.daaScore - coin.blockDaaScore > ANSWER_WINDOW + SERVER_HEAD_START
+    return due ? { coin, spend: payoutSpend(pot, place.round, coin.amount) } : null
+  }
+  if (deathRound(game.open) !== null) {
+    const due = clock.decidedSince !== null && clock.daaScore - clock.decidedSince > 3 * SERVER_HEAD_START
+    return due ? { coin, spend: resolveSpend(pot, place, coin.amount, game.open) } : null
+  }
+  const due = clock.daaScore > pot.terms.refundDaa + SERVER_HEAD_START
+  return due ? { coin, spend: refundSpend(pot, place.answered, coin.amount) } : null
+}
+
+/** The transaction in the format of the public Kaspa REST API. */
+export function restTransaction(coin: Outpoint, spend: Spend) {
+  return {
+    transaction: {
+      version: 0,
+      inputs: [{
+        previousOutpoint: { transactionId: coin.transactionId, index: coin.index },
+        signatureScript: spend.signatureScriptHex,
+        sequence: Number(spend.sequence),
+        sigOpCount: 1,
+      }],
+      outputs: spend.outputs.map((o) => ({ amount: Number(o.value), scriptPublicKey: { version: 0, scriptPublicKey: o.scriptHex } })),
+      lockTime: Number(spend.lockTime),
+      subnetworkId: '00'.repeat(20),
+    },
+    allowOrphan: false,
+  }
 }

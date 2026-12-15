@@ -18,7 +18,7 @@ import {
   type ErrorPayload,
 } from '../../../shared/index.js'
 import {
-  COVENANT_COMMIT, COVENANT_ERROR, COVENANT_RELEASE, COVENANT_REVEAL, COVENANT_SIGNED, COVENANT_STATE, COVENANT_SYNC,
+  COVENANT_COMMIT, COVENANT_ERROR, COVENANT_OPEN, COVENANT_SHOT, COVENANT_SIGNED, COVENANT_STATE, COVENANT_SYNC,
 } from '../../../shared/covenant/protocol.js'
 import { roomManager } from '../game/room-manager.js'
 import { queueManager } from '../game/queue-manager.js'
@@ -234,8 +234,8 @@ export class WSServer {
         case COVENANT_SYNC:
         case COVENANT_COMMIT:
         case COVENANT_SIGNED:
-        case COVENANT_REVEAL:
-        case COVENANT_RELEASE:
+        case COVENANT_OPEN:
+        case COVENANT_SHOT:
           void this.handleCovenant(ws, event, payload)
           break
 
@@ -410,7 +410,7 @@ export class WSServer {
   }
 
   /** Player messages for covenant games. The address only selects a seat: commitments, signatures and
-   *  reveals are each checked against the seat itself, so a false address gains nothing. */
+   *  numbers are each checked against the seat itself, so a false address gains nothing. */
   private async handleCovenant(ws: WebSocket, event: string, payload: any): Promise<void> {
     const client = this.clients.get(ws)
     const games = roomManager.covenant
@@ -429,8 +429,8 @@ export class WSServer {
     try {
       if (event === COVENANT_COMMIT) await games.commit(roomId, address, payload.hashes)
       else if (event === COVENANT_SIGNED) await games.sign(roomId, address, payload.signatureScript)
-      else if (event === COVENANT_REVEAL) games.reveal(roomId, address, payload.round, payload.shard)
-      else if (event === COVENANT_RELEASE) games.release(roomId, address, payload.secret)
+      else if (event === COVENANT_SHOT) games.shoot(roomId, address, payload.round, payload.number)
+      else if (event === COVENANT_OPEN) games.openNumber(roomId, address, payload.number)
     } catch (err: any) {
       this.send(ws, { event: COVENANT_ERROR, payload: { roomId, message: err?.message || 'Covenant request failed' } })
     }
