@@ -172,6 +172,7 @@ describe('Home (Landing Page)', () => {
       expect(screen.getByText('Join a table — 6 players, equal stakes')).toBeInTheDocument()
       expect(screen.getByText('The chamber spins. One falls.')).toBeInTheDocument()
       expect(screen.getByText('Survivors split the pot')).toBeInTheDocument()
+      expect(screen.getByText('Stay online. Miss your own shot and you lose.')).toBeInTheDocument()
     })
 
     it('numbers the steps sequentially', () => {
