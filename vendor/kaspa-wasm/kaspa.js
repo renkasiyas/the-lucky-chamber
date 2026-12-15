@@ -139,6 +139,28 @@ const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')
     wasm.__wbindgen_export_4.get(state.dtor)(state.a, state.b)
 });
 
+function makeClosure(arg0, arg1, dtor, f) {
+    const state = { a: arg0, b: arg1, cnt: 1, dtor };
+    const real = (...args) => {
+        // First up with a closure we increment the internal reference
+        // count. This ensures that the Rust closure environment won't
+        // be deallocated while we're invoking it.
+        state.cnt++;
+        try {
+            return f(state.a, state.b, ...args);
+        } finally {
+            if (--state.cnt === 0) {
+                wasm.__wbindgen_export_4.get(state.dtor)(state.a, state.b);
+                state.a = 0;
+                CLOSURE_DTORS.unregister(state);
+            }
+        }
+    };
+    real.original = state;
+    CLOSURE_DTORS.register(real, state, state);
+    return real;
+}
+
 function makeMutClosure(arg0, arg1, dtor, f) {
     const state = { a: arg0, b: arg1, cnt: 1, dtor };
     const real = (...args) => {
@@ -156,28 +178,6 @@ function makeMutClosure(arg0, arg1, dtor, f) {
                 CLOSURE_DTORS.unregister(state);
             } else {
                 state.a = a;
-            }
-        }
-    };
-    real.original = state;
-    CLOSURE_DTORS.register(real, state, state);
-    return real;
-}
-
-function makeClosure(arg0, arg1, dtor, f) {
-    const state = { a: arg0, b: arg1, cnt: 1, dtor };
-    const real = (...args) => {
-        // First up with a closure we increment the internal reference
-        // count. This ensures that the Rust closure environment won't
-        // be deallocated while we're invoking it.
-        state.cnt++;
-        try {
-            return f(state.a, state.b, ...args);
-        } finally {
-            if (--state.cnt === 0) {
-                wasm.__wbindgen_export_4.get(state.dtor)(state.a, state.b);
-                state.a = 0;
-                CLOSURE_DTORS.unregister(state);
             }
         }
     };
@@ -251,18 +251,50 @@ function debugString(val) {
     return className;
 }
 
-function _assertClass(instance, klass) {
-    if (!(instance instanceof klass)) {
-        throw new Error(`expected instance of ${klass.name}`);
-    }
-}
-
 let stack_pointer = 128;
 
 function addBorrowedObject(obj) {
     if (stack_pointer == 1) throw new Error('out of js stack');
     heap[--stack_pointer] = obj;
     return stack_pointer;
+}
+/**
+ * Computes the covenant ID from the genesis outpoint and its authorized outputs.
+ *
+ * `genesis_outpoint` may be a [`TransactionOutpoint`] instance or a
+ * compatible plain object: `{ transactionId: HexString, index: number }`.
+ *
+ * `auth_outputs` is a JS array of objects, each with:
+ * - `index: number` — position of this output in the transaction's output array
+ * - `output: TransactionOutput | ITransactionOutput` — the authorized output
+ *
+ * @category Consensus
+ * @param {ITransactionOutpoint | TransactionOutpoint} genesis_outpoint
+ * @param {ICovenantAuthorizedOutput[]} auth_outputs
+ * @returns {Hash}
+ */
+module.exports.covenantId = function(genesis_outpoint, auth_outputs) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.covenantId(retptr, addBorrowedObject(genesis_outpoint), addBorrowedObject(auth_outputs));
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return Hash.__wrap(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        heap[stack_pointer++] = undefined;
+        heap[stack_pointer++] = undefined;
+    }
+};
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
 }
 /**
  * Returns true if the script passed is a pay-to-script-hash (P2SH) format, false otherwise.
@@ -455,100 +487,15 @@ module.exports.calculateTarget = function(difficulty) {
 };
 
 /**
- * Set a custom storage folder for the wallet SDK
- * subsystem.  Encrypted wallet files and transaction
- * data will be stored in this folder. If not set
- * the storage folder will default to `~/.kaspa`
- * (note that the folder is hidden).
- *
- * This must be called before using any other wallet
- * SDK functions.
- *
- * NOTE: This function will create a folder if it
- * doesn't exist. This function will have no effect
- * if invoked in the browser environment.
- *
- * @param {String} folder - the path to the storage folder
- *
- * @category Wallet API
- */
-module.exports.setDefaultStorageFolder = function(folder) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        const ptr0 = passStringToWasm0(folder, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-        const len0 = WASM_VECTOR_LEN;
-        wasm.setDefaultStorageFolder(retptr, ptr0, len0);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        if (r1) {
-            throw takeObject(r0);
-        }
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-};
-
-/**
- * Set the name of the default wallet file name
- * or the `localStorage` key.  If `Wallet::open`
- * is called without a wallet file name, this name
- * will be used.  Please note that this name
- * will be suffixed with `.wallet` suffix.
- *
- * This function should be called before using any
- * other wallet SDK functions.
- *
- * @param {String} folder - the name to the wallet file or key.
- *
- * @category Wallet API
- * @param {string} folder
- */
-module.exports.setDefaultWalletFile = function(folder) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        const ptr0 = passStringToWasm0(folder, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-        const len0 = WASM_VECTOR_LEN;
-        wasm.setDefaultWalletFile(retptr, ptr0, len0);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        if (r1) {
-            throw takeObject(r0);
-        }
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-};
-
-/**
- * Verifies with a public key the signature of the given message
- * @category Message Signing
- */
-module.exports.verifyMessage = function(value) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.verifyMessage(retptr, addHeapObject(value));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        if (r2) {
-            throw takeObject(r1);
-        }
-        return r0 !== 0;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-};
-
-/**
- * Signs a message with the given private key
- * @category Message Signing
- * @param {ISignMessage} value
+ * a borsh-encoded `Groth16Receipt<ReceiptClaim>` to the
+ * compressed ark-groth16 proof bytes (hex), without touching a builder.
+ * @param {HexString | Uint8Array} receipt
  * @returns {HexString}
  */
-module.exports.signMessage = function(value) {
+module.exports.prepareR0Groth16Proof = function(receipt) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.signMessage(retptr, addHeapObject(value));
+        wasm.prepareR0Groth16Proof(retptr, addHeapObject(receipt));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -556,6 +503,28 @@ module.exports.signMessage = function(value) {
             throw takeObject(r1);
         }
         return takeObject(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
+ * a borsh-encoded `SuccinctReceipt<ReceiptClaim>` to its four
+ * on-stack witness byte vectors (hex), without touching a builder.
+ * @param {HexString | Uint8Array} receipt
+ * @returns {R0SuccinctWitnessParts}
+ */
+module.exports.prepareR0SuccinctWitness = function(receipt) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.prepareR0SuccinctWitness(retptr, addHeapObject(receipt));
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return R0SuccinctWitnessParts.__wrap(r0);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }
@@ -781,293 +750,6 @@ module.exports.encryptXChaCha20Poly1305 = function(plainText, password) {
 };
 
 /**
- * `calculateStorageMass()` is a helper function to compute the storage mass of inputs and outputs.
- * This function can be use to calculate the storage mass of transaction inputs and outputs.
- * Note that the storage mass is only a component of the total transaction mass. You are not
- * meant to use this function by itself and should use `calculateTransactionMass()` instead.
- * This function purely exists for diagnostic purposes and to help with complex algorithms that
- * may require a manual UTXO selection for identifying UTXOs and outputs needed for low storage mass.
- *
- * @category Wallet SDK
- * @see {@link maximumStandardTransactionMass}
- * @see {@link calculateTransactionMass}
- * @param {NetworkId | string} network_id
- * @param {Array<number>} input_values
- * @param {Array<number>} output_values
- * @returns {bigint | undefined}
- */
-module.exports.calculateStorageMass = function(network_id, input_values, output_values) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-32);
-        wasm.calculateStorageMass(retptr, addHeapObject(network_id), addBorrowedObject(input_values), addBorrowedObject(output_values));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r2 = getDataViewMemory0().getBigInt64(retptr + 8 * 1, true);
-        var r4 = getDataViewMemory0().getInt32(retptr + 4 * 4, true);
-        var r5 = getDataViewMemory0().getInt32(retptr + 4 * 5, true);
-        if (r5) {
-            throw takeObject(r4);
-        }
-        return r0 === 0 ? undefined : BigInt.asUintN(64, r2);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(32);
-        heap[stack_pointer++] = undefined;
-        heap[stack_pointer++] = undefined;
-    }
-};
-
-/**
- * `calculateTransactionFee()` returns minimum fees needed for the transaction to be
- * accepted by the network. If the transaction is invalid or the mass can not be calculated,
- * the function throws an error. If the mass exceeds the maximum standard transaction mass,
- * the function returns `undefined`.
- *
- * @category Wallet SDK
- * @see {@link maximumStandardTransactionMass}
- * @see {@link calculateTransactionMass}
- * @see {@link updateTransactionMass}
- * @param {NetworkId | string} network_id
- * @param {ITransaction | Transaction} tx
- * @param {number | null} [minimum_signatures]
- * @returns {bigint | undefined}
- */
-module.exports.calculateTransactionFee = function(network_id, tx, minimum_signatures) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-32);
-        wasm.calculateTransactionFee(retptr, addHeapObject(network_id), addBorrowedObject(tx), isLikeNone(minimum_signatures) ? 0xFFFFFF : minimum_signatures);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r2 = getDataViewMemory0().getBigInt64(retptr + 8 * 1, true);
-        var r4 = getDataViewMemory0().getInt32(retptr + 4 * 4, true);
-        var r5 = getDataViewMemory0().getInt32(retptr + 4 * 5, true);
-        if (r5) {
-            throw takeObject(r4);
-        }
-        return r0 === 0 ? undefined : BigInt.asUintN(64, r2);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(32);
-        heap[stack_pointer++] = undefined;
-    }
-};
-
-/**
- * `updateTransactionMass()` updates the mass property of the passed transaction.
- * If the transaction is invalid, the function throws an error.
- *
- * The function returns `true` if the mass is within the maximum standard transaction mass and
- * the transaction mass is updated. Otherwise, the function returns `false`.
- *
- * This is similar to `calculateTransactionMass()` but modifies the supplied
- * `Transaction` object.
- *
- * @category Wallet SDK
- * @see {@link maximumStandardTransactionMass}
- * @see {@link calculateTransactionMass}
- * @see {@link calculateTransactionFee}
- * @param {NetworkId | string} network_id
- * @param {Transaction} tx
- * @param {number | null} [minimum_signatures]
- * @returns {boolean}
- */
-module.exports.updateTransactionMass = function(network_id, tx, minimum_signatures) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        _assertClass(tx, Transaction);
-        wasm.updateTransactionMass(retptr, addHeapObject(network_id), tx.__wbg_ptr, isLikeNone(minimum_signatures) ? 0xFFFFFF : minimum_signatures);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        if (r2) {
-            throw takeObject(r1);
-        }
-        return r0 !== 0;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-};
-
-/**
- * `calculateTransactionMass()` returns the mass of the passed transaction.
- * If the transaction is invalid, or the mass can not be calculated
- * the function throws an error.
- *
- * The mass value must not exceed the maximum standard transaction mass
- * that can be obtained using `maximumStandardTransactionMass()`.
- *
- * @category Wallet SDK
- * @see {@link maximumStandardTransactionMass}
- * @param {NetworkId | string} network_id
- * @param {ITransaction | Transaction} tx
- * @param {number | null} [minimum_signatures]
- * @returns {bigint}
- */
-module.exports.calculateTransactionMass = function(network_id, tx, minimum_signatures) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.calculateTransactionMass(retptr, addHeapObject(network_id), addBorrowedObject(tx), isLikeNone(minimum_signatures) ? 0xFFFFFF : minimum_signatures);
-        var r0 = getDataViewMemory0().getBigInt64(retptr + 8 * 0, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        if (r3) {
-            throw takeObject(r2);
-        }
-        return BigInt.asUintN(64, r0);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-        heap[stack_pointer++] = undefined;
-    }
-};
-
-/**
- * `maximumStandardTransactionMass()` returns the maximum transaction
- * size allowed by the network.
- *
- * @category Wallet SDK
- * @see {@link calculateTransactionMass}
- * @see {@link updateTransactionMass}
- * @see {@link calculateTransactionFee}
- * @returns {bigint}
- */
-module.exports.maximumStandardTransactionMass = function() {
-    const ret = wasm.maximumStandardTransactionMass();
-    return BigInt.asUintN(64, ret);
-};
-
-/**
- * @category Wallet SDK
- * @param {any} script_hash
- * @param {PrivateKey} privkey
- * @returns {string}
- */
-module.exports.signScriptHash = function(script_hash, privkey) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        _assertClass(privkey, PrivateKey);
-        wasm.signScriptHash(retptr, addHeapObject(script_hash), privkey.__wbg_ptr);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        var ptr1 = r0;
-        var len1 = r1;
-        if (r3) {
-            ptr1 = 0; len1 = 0;
-            throw takeObject(r2);
-        }
-        deferred2_0 = ptr1;
-        deferred2_1 = len1;
-        return getStringFromWasm0(ptr1, len1);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
-    }
-};
-
-/**
- * `createInputSignature()` is a helper function to sign a transaction input with a specific SigHash type using a private key.
- * @category Wallet SDK
- * @param {Transaction} tx
- * @param {number} input_index
- * @param {PrivateKey} private_key
- * @param {SighashType | null} [sighash_type]
- * @returns {HexString}
- */
-module.exports.createInputSignature = function(tx, input_index, private_key, sighash_type) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        _assertClass(tx, Transaction);
-        _assertClass(private_key, PrivateKey);
-        wasm.createInputSignature(retptr, tx.__wbg_ptr, input_index, private_key.__wbg_ptr, isLikeNone(sighash_type) ? 6 : sighash_type);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        if (r2) {
-            throw takeObject(r1);
-        }
-        return takeObject(r0);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-};
-
-/**
- * `signTransaction()` is a helper function to sign a transaction using a private key array or a signer array.
- * @category Wallet SDK
- * @param {Transaction} tx
- * @param {(PrivateKey | HexString | Uint8Array)[]} signer
- * @param {boolean} verify_sig
- * @returns {Transaction}
- */
-module.exports.signTransaction = function(tx, signer, verify_sig) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        _assertClass(tx, Transaction);
-        wasm.signTransaction(retptr, tx.__wbg_ptr, addBorrowedObject(signer), verify_sig);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        if (r2) {
-            throw takeObject(r1);
-        }
-        return Transaction.__wrap(r0);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-        heap[stack_pointer++] = undefined;
-    }
-};
-
-/**
- * Helper function that creates an estimate using the transaction {@link Generator}
- * by producing only the {@link GeneratorSummary} containing the estimate.
- * @see {@link IGeneratorSettingsObject}, {@link Generator}, {@link createTransactions}
- * @category Wallet SDK
- * @param {IGeneratorSettingsObject} settings
- * @returns {Promise<GeneratorSummary>}
- */
-module.exports.estimateTransactions = function(settings) {
-    const ret = wasm.estimateTransactions(addHeapObject(settings));
-    return takeObject(ret);
-};
-
-/**
- * Helper function that creates a set of transactions using the transaction {@link Generator}.
- * @see {@link IGeneratorSettingsObject}, {@link Generator}, {@link estimateTransactions}
- * @category Wallet SDK
- * @param {IGeneratorSettingsObject} settings
- * @returns {Promise<ICreateTransactions>}
- */
-module.exports.createTransactions = function(settings) {
-    const ret = wasm.createTransactions(addHeapObject(settings));
-    return takeObject(ret);
-};
-
-/**
- * Create a basic transaction without any mass limit checks.
- * @category Wallet SDK
- * @param {IUtxoEntry[]} utxo_entry_source
- * @param {IPaymentOutput[]} outputs
- * @param {bigint} priority_fee
- * @param {HexString | Uint8Array | null} [payload]
- * @param {number | null} [sig_op_count]
- * @returns {Transaction}
- */
-module.exports.createTransaction = function(utxo_entry_source, outputs, priority_fee, payload, sig_op_count) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.createTransaction(retptr, addHeapObject(utxo_entry_source), addHeapObject(outputs), addHeapObject(priority_fee), isLikeNone(payload) ? 0 : addHeapObject(payload), isLikeNone(sig_op_count) ? 0xFFFFFF : sig_op_count);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        if (r2) {
-            throw takeObject(r1);
-        }
-        return Transaction.__wrap(r0);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-};
-
-/**
  * @category Wallet SDK
  * @param {PublicKey | string} key
  * @param {NetworkType | NetworkId | string} network
@@ -1267,6 +949,400 @@ module.exports.kaspaToSompi = function(kaspa) {
 };
 
 /**
+ * Verifies with a public key the signature of the given message
+ * @category Message Signing
+ */
+module.exports.verifyMessage = function(value) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.verifyMessage(retptr, addHeapObject(value));
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return r0 !== 0;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
+ * Signs a message with the given private key
+ * @category Message Signing
+ * @param {ISignMessage} value
+ * @returns {HexString}
+ */
+module.exports.signMessage = function(value) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.signMessage(retptr, addHeapObject(value));
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return takeObject(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
+ * `calculateStorageMass()` is a helper function to compute the storage mass of inputs and outputs.
+ * This function can be use to calculate the storage mass of transaction inputs and outputs.
+ * Note that the storage mass is only a component of the total transaction mass. You are not
+ * meant to use this function by itself and should use `calculateTransactionMass()` instead.
+ * This function purely exists for diagnostic purposes and to help with complex algorithms that
+ * may require a manual UTXO selection for identifying UTXOs and outputs needed for low storage mass.
+ *
+ * @category Wallet SDK
+ * @see {@link maximumStandardTransactionMass}
+ * @see {@link calculateTransactionMass}
+ * @param {NetworkId | string} network_id
+ * @param {Array<number>} input_values
+ * @param {Array<number>} output_values
+ * @returns {bigint | undefined}
+ */
+module.exports.calculateStorageMass = function(network_id, input_values, output_values) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-32);
+        wasm.calculateStorageMass(retptr, addHeapObject(network_id), addBorrowedObject(input_values), addBorrowedObject(output_values));
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r2 = getDataViewMemory0().getBigInt64(retptr + 8 * 1, true);
+        var r4 = getDataViewMemory0().getInt32(retptr + 4 * 4, true);
+        var r5 = getDataViewMemory0().getInt32(retptr + 4 * 5, true);
+        if (r5) {
+            throw takeObject(r4);
+        }
+        return r0 === 0 ? undefined : BigInt.asUintN(64, r2);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(32);
+        heap[stack_pointer++] = undefined;
+        heap[stack_pointer++] = undefined;
+    }
+};
+
+/**
+ * `calculateTransactionFee()` returns minimum fees needed for the transaction to be
+ * accepted by the network. If the transaction is invalid or the mass can not be calculated,
+ * the function throws an error. If the mass exceeds the maximum standard transaction mass,
+ * the function returns `undefined`.
+ *
+ * @category Wallet SDK
+ * @see {@link maximumStandardTransactionMass}
+ * @see {@link calculateTransactionMass}
+ * @see {@link updateTransactionMass}
+ * @param {NetworkId | string} network_id
+ * @param {ITransaction | Transaction} tx
+ * @param {number | null} [minimum_signatures]
+ * @returns {bigint | undefined}
+ */
+module.exports.calculateTransactionFee = function(network_id, tx, minimum_signatures) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-32);
+        wasm.calculateTransactionFee(retptr, addHeapObject(network_id), addBorrowedObject(tx), isLikeNone(minimum_signatures) ? 0xFFFFFF : minimum_signatures);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r2 = getDataViewMemory0().getBigInt64(retptr + 8 * 1, true);
+        var r4 = getDataViewMemory0().getInt32(retptr + 4 * 4, true);
+        var r5 = getDataViewMemory0().getInt32(retptr + 4 * 5, true);
+        if (r5) {
+            throw takeObject(r4);
+        }
+        return r0 === 0 ? undefined : BigInt.asUintN(64, r2);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(32);
+        heap[stack_pointer++] = undefined;
+    }
+};
+
+/**
+ * `updateTransactionMass()` updates the mass property of the passed transaction.
+ * If the transaction is invalid, the function throws an error.
+ *
+ * The function returns `true` if the mass is within the maximum standard transaction mass and
+ * the transaction mass is updated. Otherwise, the function returns `false`.
+ *
+ * This is similar to `calculateTransactionMass()` but modifies the supplied
+ * `Transaction` object.
+ *
+ * @category Wallet SDK
+ * @see {@link maximumStandardTransactionMass}
+ * @see {@link calculateTransactionMass}
+ * @see {@link calculateTransactionFee}
+ * @param {NetworkId | string} network_id
+ * @param {Transaction} tx
+ * @param {number | null} [minimum_signatures]
+ * @returns {boolean}
+ */
+module.exports.updateTransactionMass = function(network_id, tx, minimum_signatures) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        _assertClass(tx, Transaction);
+        wasm.updateTransactionMass(retptr, addHeapObject(network_id), tx.__wbg_ptr, isLikeNone(minimum_signatures) ? 0xFFFFFF : minimum_signatures);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return r0 !== 0;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
+ * `calculateTransactionMass()` returns the mass of the passed transaction.
+ * If the transaction is invalid, or the mass can not be calculated
+ * the function throws an error.
+ *
+ * The mass value must not exceed the maximum standard transaction mass
+ * that can be obtained using `maximumStandardTransactionMass()`.
+ *
+ * @category Wallet SDK
+ * @see {@link maximumStandardTransactionMass}
+ * @param {NetworkId | string} network_id
+ * @param {ITransaction | Transaction} tx
+ * @param {number | null} [minimum_signatures]
+ * @returns {bigint}
+ */
+module.exports.calculateTransactionMass = function(network_id, tx, minimum_signatures) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.calculateTransactionMass(retptr, addHeapObject(network_id), addBorrowedObject(tx), isLikeNone(minimum_signatures) ? 0xFFFFFF : minimum_signatures);
+        var r0 = getDataViewMemory0().getBigInt64(retptr + 8 * 0, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeObject(r2);
+        }
+        return BigInt.asUintN(64, r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        heap[stack_pointer++] = undefined;
+    }
+};
+
+/**
+ * `maximumStandardTransactionMass()` returns the maximum transaction
+ * size allowed by the network.
+ *
+ * @category Wallet SDK
+ * @see {@link calculateTransactionMass}
+ * @see {@link updateTransactionMass}
+ * @see {@link calculateTransactionFee}
+ * @returns {bigint}
+ */
+module.exports.maximumStandardTransactionMass = function() {
+    const ret = wasm.maximumStandardTransactionMass();
+    return BigInt.asUintN(64, ret);
+};
+
+/**
+ * Helper function that creates an estimate using the transaction {@link Generator}
+ * by producing only the {@link GeneratorSummary} containing the estimate.
+ * @see {@link IGeneratorSettingsObject}, {@link Generator}, {@link createTransactions}
+ * @category Wallet SDK
+ * @param {IGeneratorSettingsObject} settings
+ * @returns {Promise<GeneratorSummary>}
+ */
+module.exports.estimateTransactions = function(settings) {
+    const ret = wasm.estimateTransactions(addHeapObject(settings));
+    return takeObject(ret);
+};
+
+/**
+ * Helper function that creates a set of transactions using the transaction {@link Generator}.
+ * @see {@link IGeneratorSettingsObject}, {@link Generator}, {@link estimateTransactions}
+ * @category Wallet SDK
+ * @param {IGeneratorSettingsObject} settings
+ * @returns {Promise<ICreateTransactions>}
+ */
+module.exports.createTransactions = function(settings) {
+    const ret = wasm.createTransactions(addHeapObject(settings));
+    return takeObject(ret);
+};
+
+/**
+ * Create a basic transaction without any mass limit checks.
+ * @category Wallet SDK
+ * @param {IUtxoEntry[]} utxo_entry_source
+ * @param {IPaymentOutput[]} outputs
+ * @param {bigint} priority_fee
+ * @param {HexString | Uint8Array | null} [payload]
+ * @param {number | null} [sig_op_count]
+ * @returns {Transaction}
+ */
+module.exports.createTransaction = function(utxo_entry_source, outputs, priority_fee, payload, sig_op_count) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.createTransaction(retptr, addHeapObject(utxo_entry_source), addHeapObject(outputs), addHeapObject(priority_fee), isLikeNone(payload) ? 0 : addHeapObject(payload), isLikeNone(sig_op_count) ? 0xFFFFFF : sig_op_count);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return Transaction.__wrap(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
+ * @category Wallet SDK
+ * @param {any} script_hash
+ * @param {PrivateKey} privkey
+ * @returns {string}
+ */
+module.exports.signScriptHash = function(script_hash, privkey) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        _assertClass(privkey, PrivateKey);
+        wasm.signScriptHash(retptr, addHeapObject(script_hash), privkey.__wbg_ptr);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr1 = r0;
+        var len1 = r1;
+        if (r3) {
+            ptr1 = 0; len1 = 0;
+            throw takeObject(r2);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
+    }
+};
+
+/**
+ * `createInputSignature()` is a helper function to sign a transaction input with a specific SigHash type using a private key.
+ * @category Wallet SDK
+ * @param {Transaction} tx
+ * @param {number} input_index
+ * @param {PrivateKey} private_key
+ * @param {SighashType | null} [sighash_type]
+ * @returns {HexString}
+ */
+module.exports.createInputSignature = function(tx, input_index, private_key, sighash_type) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        _assertClass(tx, Transaction);
+        _assertClass(private_key, PrivateKey);
+        wasm.createInputSignature(retptr, tx.__wbg_ptr, input_index, private_key.__wbg_ptr, isLikeNone(sighash_type) ? 6 : sighash_type);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return takeObject(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
+ * `signTransaction()` is a helper function to sign a transaction using a private key array or a signer array.
+ * @category Wallet SDK
+ * @param {Transaction} tx
+ * @param {(PrivateKey | HexString | Uint8Array)[]} signer
+ * @param {boolean} verify_sig
+ * @returns {Transaction}
+ */
+module.exports.signTransaction = function(tx, signer, verify_sig) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        _assertClass(tx, Transaction);
+        wasm.signTransaction(retptr, tx.__wbg_ptr, addBorrowedObject(signer), verify_sig);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return Transaction.__wrap(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        heap[stack_pointer++] = undefined;
+    }
+};
+
+/**
+ * Set a custom storage folder for the wallet SDK
+ * subsystem.  Encrypted wallet files and transaction
+ * data will be stored in this folder. If not set
+ * the storage folder will default to `~/.kaspa`
+ * (note that the folder is hidden).
+ *
+ * This must be called before using any other wallet
+ * SDK functions.
+ *
+ * NOTE: This function will create a folder if it
+ * doesn't exist. This function will have no effect
+ * if invoked in the browser environment.
+ *
+ * @param {String} folder - the path to the storage folder
+ *
+ * @category Wallet API
+ */
+module.exports.setDefaultStorageFolder = function(folder) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(folder, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.setDefaultStorageFolder(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        if (r1) {
+            throw takeObject(r0);
+        }
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
+ * Set the name of the default wallet file name
+ * or the `localStorage` key.  If `Wallet::open`
+ * is called without a wallet file name, this name
+ * will be used.  Please note that this name
+ * will be suffixed with `.wallet` suffix.
+ *
+ * This function should be called before using any
+ * other wallet SDK functions.
+ *
+ * @param {String} folder - the name to the wallet file or key.
+ *
+ * @category Wallet API
+ * @param {string} folder
+ */
+module.exports.setDefaultWalletFile = function(folder) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(folder, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.setDefaultWalletFile(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        if (r1) {
+            throw takeObject(r0);
+        }
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
  * Returns the version of the Rusty Kaspa framework.
  * @category General
  * @returns {string}
@@ -1318,23 +1394,17 @@ module.exports.setLogLevel = function(level) {
 };
 
 /**
- * Configuration for the WASM32 bindings runtime interface.
- * @see {@link IWASM32BindingsConfig}
- * @category General
- * @param {IWASM32BindingsConfig} config
+ * r" Deferred promise - an object that has `resolve()` and `reject()`
+ * r" functions that can be called outside of the promise body.
+ * r" WARNING: This function uses `eval` and can not be used in environments
+ * r" where dynamically-created code can not be executed such as web browser
+ * r" extensions.
+ * r" @category General
+ * @returns {Promise<any>}
  */
-module.exports.initWASM32Bindings = function(config) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.initWASM32Bindings(retptr, addHeapObject(config));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        if (r1) {
-            throw takeObject(r0);
-        }
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
+module.exports.defer = function() {
+    const ret = wasm.defer();
+    return takeObject(ret);
 };
 
 /**
@@ -1377,17 +1447,23 @@ module.exports.presentPanicHookLogs = function() {
 };
 
 /**
- * r" Deferred promise - an object that has `resolve()` and `reject()`
- * r" functions that can be called outside of the promise body.
- * r" WARNING: This function uses `eval` and can not be used in environments
- * r" where dynamically-created code can not be executed such as web browser
- * r" extensions.
- * r" @category General
- * @returns {Promise<any>}
+ * Configuration for the WASM32 bindings runtime interface.
+ * @see {@link IWASM32BindingsConfig}
+ * @category General
+ * @param {IWASM32BindingsConfig} config
  */
-module.exports.defer = function() {
-    const ret = wasm.defer();
-    return takeObject(ret);
+module.exports.initWASM32Bindings = function(config) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.initWASM32Bindings(retptr, addHeapObject(config));
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        if (r1) {
+            throw takeObject(r0);
+        }
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
 };
 
 function __wbg_adapter_66(arg0, arg1) {
@@ -1437,7 +1513,7 @@ function __wbg_adapter_90(arg0, arg1, arg2) {
     wasm.__wbindgen_export_12(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wbg_adapter_199(arg0, arg1, arg2, arg3) {
+function __wbg_adapter_183(arg0, arg1, arg2, arg3) {
     wasm.__wbindgen_export_13(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
@@ -1693,7 +1769,7 @@ module.exports.Opcodes = Object.freeze({
      * Splice opcodes.
      */
     OpCat: 126, "126": "OpCat",
-    OpSubStr: 127, "127": "OpSubStr",
+    OpSubstr: 127, "127": "OpSubstr",
     OpLeft: 128, "128": "OpLeft",
     OpRight: 129, "129": "OpRight",
     OpSize: 130, "130": "OpSize",
@@ -1741,8 +1817,8 @@ module.exports.Opcodes = Object.freeze({
     /**
      * Undefined opcodes.
      */
-    OpUnknown166: 166, "166": "OpUnknown166",
-    OpUnknown167: 167, "167": "OpUnknown167",
+    OpZkPrecompile: 166, "166": "OpZkPrecompile",
+    OpBlake2bWithKey: 167, "167": "OpBlake2bWithKey",
     /**
      * Crypto opcodes.
      */
@@ -1757,49 +1833,49 @@ module.exports.Opcodes = Object.freeze({
     OpCheckLockTimeVerify: 176, "176": "OpCheckLockTimeVerify",
     OpCheckSequenceVerify: 177, "177": "OpCheckSequenceVerify",
     /**
-     * Undefined opcodes.
+     * Transaction introspection opcodes.
      */
-    OpUnknown178: 178, "178": "OpUnknown178",
-    OpUnknown179: 179, "179": "OpUnknown179",
-    OpUnknown180: 180, "180": "OpUnknown180",
-    OpUnknown181: 181, "181": "OpUnknown181",
-    OpUnknown182: 182, "182": "OpUnknown182",
-    OpUnknown183: 183, "183": "OpUnknown183",
-    OpUnknown184: 184, "184": "OpUnknown184",
-    OpUnknown185: 185, "185": "OpUnknown185",
-    OpUnknown186: 186, "186": "OpUnknown186",
-    OpUnknown187: 187, "187": "OpUnknown187",
-    OpUnknown188: 188, "188": "OpUnknown188",
-    OpUnknown189: 189, "189": "OpUnknown189",
-    OpUnknown190: 190, "190": "OpUnknown190",
-    OpUnknown191: 191, "191": "OpUnknown191",
-    OpUnknown192: 192, "192": "OpUnknown192",
-    OpUnknown193: 193, "193": "OpUnknown193",
-    OpUnknown194: 194, "194": "OpUnknown194",
-    OpUnknown195: 195, "195": "OpUnknown195",
-    OpUnknown196: 196, "196": "OpUnknown196",
-    OpUnknown197: 197, "197": "OpUnknown197",
-    OpUnknown198: 198, "198": "OpUnknown198",
-    OpUnknown199: 199, "199": "OpUnknown199",
-    OpUnknown200: 200, "200": "OpUnknown200",
-    OpUnknown201: 201, "201": "OpUnknown201",
+    OpTxVersion: 178, "178": "OpTxVersion",
+    OpTxInputCount: 179, "179": "OpTxInputCount",
+    OpTxOutputCount: 180, "180": "OpTxOutputCount",
+    OpTxLockTime: 181, "181": "OpTxLockTime",
+    OpTxSubnetId: 182, "182": "OpTxSubnetId",
+    OpTxGas: 183, "183": "OpTxGas",
+    OpTxPayloadSubstr: 184, "184": "OpTxPayloadSubstr",
+    OpTxInputIndex: 185, "185": "OpTxInputIndex",
+    OpOutpointTxId: 186, "186": "OpOutpointTxId",
+    OpOutpointIndex: 187, "187": "OpOutpointIndex",
+    OpTxInputScriptSigSubstr: 188, "188": "OpTxInputScriptSigSubstr",
+    OpTxInputSeq: 189, "189": "OpTxInputSeq",
+    OpTxInputAmount: 190, "190": "OpTxInputAmount",
+    OpTxInputSpk: 191, "191": "OpTxInputSpk",
+    OpTxInputDaaScore: 192, "192": "OpTxInputDaaScore",
+    OpTxInputIsCoinbase: 193, "193": "OpTxInputIsCoinbase",
+    OpTxOutputAmount: 194, "194": "OpTxOutputAmount",
+    OpTxOutputSpk: 195, "195": "OpTxOutputSpk",
+    OpTxPayloadLen: 196, "196": "OpTxPayloadLen",
+    OpTxInputSpkLen: 197, "197": "OpTxInputSpkLen",
+    OpTxInputSpkSubstr: 198, "198": "OpTxInputSpkSubstr",
+    OpTxOutputSpkLen: 199, "199": "OpTxOutputSpkLen",
+    OpTxOutputSpkSubstr: 200, "200": "OpTxOutputSpkSubstr",
+    OpTxInputScriptSigLen: 201, "201": "OpTxInputScriptSigLen",
     OpUnknown202: 202, "202": "OpUnknown202",
-    OpUnknown203: 203, "203": "OpUnknown203",
-    OpUnknown204: 204, "204": "OpUnknown204",
-    OpUnknown205: 205, "205": "OpUnknown205",
-    OpUnknown206: 206, "206": "OpUnknown206",
-    OpUnknown207: 207, "207": "OpUnknown207",
-    OpUnknown208: 208, "208": "OpUnknown208",
-    OpUnknown209: 209, "209": "OpUnknown209",
-    OpUnknown210: 210, "210": "OpUnknown210",
-    OpUnknown211: 211, "211": "OpUnknown211",
-    OpUnknown212: 212, "212": "OpUnknown212",
-    OpUnknown213: 213, "213": "OpUnknown213",
+    OpAuthOutputCount: 203, "203": "OpAuthOutputCount",
+    OpAuthOutputIdx: 204, "204": "OpAuthOutputIdx",
+    OpNum2Bin: 205, "205": "OpNum2Bin",
+    OpBin2Num: 206, "206": "OpBin2Num",
+    OpInputCovenantId: 207, "207": "OpInputCovenantId",
+    OpCovInputCount: 208, "208": "OpCovInputCount",
+    OpCovInputIdx: 209, "209": "OpCovInputIdx",
+    OpCovOutputCount: 210, "210": "OpCovOutputCount",
+    OpCovOutputIdx: 211, "211": "OpCovOutputIdx",
+    OpChainblockSeqCommit: 212, "212": "OpChainblockSeqCommit",
+    OpOutputCovenantId: 213, "213": "OpOutputCovenantId",
     OpUnknown214: 214, "214": "OpUnknown214",
-    OpUnknown215: 215, "215": "OpUnknown215",
-    OpUnknown216: 216, "216": "OpUnknown216",
-    OpUnknown217: 217, "217": "OpUnknown217",
-    OpUnknown218: 218, "218": "OpUnknown218",
+    OpCheckSigFromStack: 215, "215": "OpCheckSigFromStack",
+    OpCheckSigFromStackECDSA: 216, "216": "OpCheckSigFromStackECDSA",
+    OpBlake3: 217, "217": "OpBlake3",
+    OpBlake3WithKey: 218, "218": "OpBlake3WithKey",
     OpUnknown219: 219, "219": "OpUnknown219",
     OpUnknown220: 220, "220": "OpUnknown220",
     OpUnknown221: 221, "221": "OpUnknown221",
@@ -1894,18 +1970,18 @@ class Abortable {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_abortable_free(ptr, 0);
     }
-    constructor() {
-        const ret = wasm.abortable_new();
-        this.__wbg_ptr = ret >>> 0;
-        AbortableFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
     /**
      * @returns {boolean}
      */
     isAborted() {
         const ret = wasm.abortable_isAborted(this.__wbg_ptr);
         return ret !== 0;
+    }
+    constructor() {
+        const ret = wasm.abortable_new();
+        this.__wbg_ptr = ret >>> 0;
+        AbortableFinalization.register(this, this.__wbg_ptr, this);
+        return this;
     }
     abort() {
         wasm.abortable_abort(this.__wbg_ptr);
@@ -1993,6 +2069,25 @@ class AccountKind {
         wasm.__wbg_accountkind_free(ptr, 0);
     }
     /**
+     * @returns {string}
+     */
+    toString() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.accountkind_toString(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @param {string} kind
      */
     constructor(kind) {
@@ -2012,25 +2107,6 @@ class AccountKind {
             return this;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    toString() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.accountkind_toString(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
 }
@@ -2056,9 +2132,9 @@ class Address {
 
     toJSON() {
         return {
-            version: this.version,
             prefix: this.prefix,
             payload: this.payload,
+            version: this.version,
         };
     }
 
@@ -2093,14 +2169,23 @@ class Address {
         return this;
     }
     /**
-     * @param {string} address
-     * @returns {boolean}
+     * @returns {string}
      */
-    static validate(address) {
-        const ptr0 = passStringToWasm0(address, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.address_validate(ptr0, len0);
-        return ret !== 0;
+    get prefix() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.address_prefix(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
     }
     /**
      * Convert an address to a string.
@@ -2112,6 +2197,25 @@ class Address {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.address_toString(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    get payload() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.address_payload(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             deferred1_0 = r0;
@@ -2142,25 +2246,6 @@ class Address {
         }
     }
     /**
-     * @returns {string}
-     */
-    get prefix() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.address_prefix(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
      * @param {string} prefix
      */
     set setPrefix(prefix) {
@@ -2169,43 +2254,14 @@ class Address {
         wasm.address_set_setPrefix(this.__wbg_ptr, ptr0, len0);
     }
     /**
-     * @returns {string}
+     * @param {string} address
+     * @returns {boolean}
      */
-    get payload() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.address_payload(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @param {number} n
-     * @returns {string}
-     */
-    short(n) {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.address_short(retptr, this.__wbg_ptr, n);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
+    static validate(address) {
+        const ptr0 = passStringToWasm0(address, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.address_validate(ptr0, len0);
+        return ret !== 0;
     }
 }
 module.exports.Address = Address;
@@ -2228,43 +2284,11 @@ class AgentConstructorOptions {
         wasm.__wbg_agentconstructoroptions_free(ptr, 0);
     }
     /**
-     * @returns {number}
-     */
-    get keep_alive_msecs() {
-        const ret = wasm.agentconstructoroptions_keep_alive_msecs(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @param {number} value
-     */
-    set keep_alive_msecs(value) {
-        wasm.agentconstructoroptions_set_keep_alive_msecs(this.__wbg_ptr, value);
-    }
-    /**
      * @returns {boolean}
      */
     get keep_alive() {
         const ret = wasm.agentconstructoroptions_keep_alive(this.__wbg_ptr);
         return ret !== 0;
-    }
-    /**
-     * @param {boolean} value
-     */
-    set keep_alive(value) {
-        wasm.agentconstructoroptions_set_keep_alive(this.__wbg_ptr, value);
-    }
-    /**
-     * @returns {number}
-     */
-    get max_free_sockets() {
-        const ret = wasm.agentconstructoroptions_max_free_sockets(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @param {number} value
-     */
-    set max_free_sockets(value) {
-        wasm.agentconstructoroptions_set_max_free_sockets(this.__wbg_ptr, value);
     }
     /**
      * @returns {number}
@@ -2276,8 +2300,46 @@ class AgentConstructorOptions {
     /**
      * @param {number} value
      */
+    set timeout(value) {
+        wasm.agentconstructoroptions_set_timeout(this.__wbg_ptr, value);
+    }
+    /**
+     * @param {boolean} value
+     */
+    set keep_alive(value) {
+        wasm.agentconstructoroptions_set_keep_alive(this.__wbg_ptr, value);
+    }
+    /**
+     * @param {number} value
+     */
     set max_sockets(value) {
         wasm.agentconstructoroptions_set_max_sockets(this.__wbg_ptr, value);
+    }
+    /**
+     * @returns {number}
+     */
+    get keep_alive_msecs() {
+        const ret = wasm.agentconstructoroptions_keep_alive_msecs(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get max_free_sockets() {
+        const ret = wasm.agentconstructoroptions_max_free_sockets(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} value
+     */
+    set keep_alive_msecs(value) {
+        wasm.agentconstructoroptions_set_keep_alive_msecs(this.__wbg_ptr, value);
+    }
+    /**
+     * @param {number} value
+     */
+    set max_free_sockets(value) {
+        wasm.agentconstructoroptions_set_max_free_sockets(this.__wbg_ptr, value);
     }
     /**
      * @returns {number}
@@ -2285,12 +2347,6 @@ class AgentConstructorOptions {
     get timeout() {
         const ret = wasm.agentconstructoroptions_timeout(this.__wbg_ptr);
         return ret;
-    }
-    /**
-     * @param {number} value
-     */
-    set timeout(value) {
-        wasm.agentconstructoroptions_set_timeout(this.__wbg_ptr, value);
     }
 }
 module.exports.AgentConstructorOptions = AgentConstructorOptions;
@@ -2321,6 +2377,12 @@ class AppendFileOptions {
         wasm.__wbg_appendfileoptions_free(ptr, 0);
     }
     /**
+     * @param {string | null} [value]
+     */
+    set encoding(value) {
+        wasm.appendfileoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    }
+    /**
      * @param {string | null} [encoding]
      * @param {number | null} [mode]
      * @param {string | null} [flag]
@@ -2341,15 +2403,9 @@ class AppendFileOptions {
     /**
      * @returns {string | undefined}
      */
-    get encoding() {
-        const ret = wasm.appendfileoptions_encoding(this.__wbg_ptr);
+    get flag() {
+        const ret = wasm.appendfileoptions_flag(this.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set encoding(value) {
-        wasm.appendfileoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
      * @returns {number | undefined}
@@ -2359,16 +2415,10 @@ class AppendFileOptions {
         return ret === 0x100000001 ? undefined : ret;
     }
     /**
-     * @param {number | null} [value]
-     */
-    set mode(value) {
-        wasm.appendfileoptions_set_mode(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
-    }
-    /**
      * @returns {string | undefined}
      */
-    get flag() {
-        const ret = wasm.appendfileoptions_flag(this.__wbg_ptr);
+    get encoding() {
+        const ret = wasm.appendfileoptions_encoding(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
@@ -2376,6 +2426,12 @@ class AppendFileOptions {
      */
     set flag(value) {
         wasm.appendfileoptions_set_flag(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    }
+    /**
+     * @param {number | null} [value]
+     */
+    set mode(value) {
+        wasm.appendfileoptions_set_mode(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
     }
 }
 module.exports.AppendFileOptions = AppendFileOptions;
@@ -2398,6 +2454,30 @@ class AssertionErrorOptions {
         wasm.__wbg_assertionerroroptions_free(ptr, 0);
     }
     /**
+     * @param {any} value
+     */
+    set actual(value) {
+        wasm.assertionerroroptions_set_actual(this.__wbg_ptr, addHeapObject(value));
+    }
+    /**
+     * @param {string | null} [value]
+     */
+    set message(value) {
+        wasm.assertionerroroptions_set_message(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    }
+    /**
+     * @param {any} value
+     */
+    set expected(value) {
+        wasm.assertionerroroptions_set_expected(this.__wbg_ptr, addHeapObject(value));
+    }
+    /**
+     * @param {string} value
+     */
+    set operator(value) {
+        wasm.assertionerroroptions_set_operator(this.__wbg_ptr, addHeapObject(value));
+    }
+    /**
      * @param {string | null | undefined} message
      * @param {any} actual
      * @param {any} expected
@@ -2410,20 +2490,6 @@ class AssertionErrorOptions {
         return this;
     }
     /**
-     * If provided, the error message is set to this value.
-     * @returns {string | undefined}
-     */
-    get message() {
-        const ret = wasm.assertionerroroptions_message(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set message(value) {
-        wasm.assertionerroroptions_set_message(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
-    }
-    /**
      * The actual property on the error instance.
      * @returns {any}
      */
@@ -2432,10 +2498,12 @@ class AssertionErrorOptions {
         return takeObject(ret);
     }
     /**
-     * @param {any} value
+     * If provided, the error message is set to this value.
+     * @returns {string | undefined}
      */
-    set actual(value) {
-        wasm.assertionerroroptions_set_actual(this.__wbg_ptr, addHeapObject(value));
+    get message() {
+        const ret = wasm.assertionerroroptions_message(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * The expected property on the error instance.
@@ -2446,24 +2514,12 @@ class AssertionErrorOptions {
         return takeObject(ret);
     }
     /**
-     * @param {any} value
-     */
-    set expected(value) {
-        wasm.assertionerroroptions_set_expected(this.__wbg_ptr, addHeapObject(value));
-    }
-    /**
      * The operator property on the error instance.
      * @returns {string}
      */
     get operator() {
         const ret = wasm.assertionerroroptions_operator(this.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * @param {string} value
-     */
-    set operator(value) {
-        wasm.assertionerroroptions_set_operator(this.__wbg_ptr, addHeapObject(value));
     }
 }
 module.exports.AssertionErrorOptions = AssertionErrorOptions;
@@ -2501,6 +2557,26 @@ class Balance {
         wasm.__wbg_balance_free(ptr, 0);
     }
     /**
+     * @param {NetworkType | NetworkId | string} network_type
+     * @returns {BalanceStrings}
+     */
+    toBalanceStrings(network_type) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.balance_toBalanceStrings(retptr, this.__wbg_ptr, addBorrowedObject(network_type));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return BalanceStrings.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
      * Confirmed amount of funds available for spending.
      * @returns {bigint}
      */
@@ -2523,26 +2599,6 @@ class Balance {
     get outgoing() {
         const ret = wasm.balance_outgoing(this.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * @param {NetworkType | NetworkId | string} network_type
-     * @returns {BalanceStrings}
-     */
-    toBalanceStrings(network_type) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.balance_toBalanceStrings(retptr, this.__wbg_ptr, addBorrowedObject(network_type));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return BalanceStrings.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-        }
     }
 }
 module.exports.Balance = Balance;
@@ -2620,6 +2676,118 @@ class BalanceStrings {
 }
 module.exports.BalanceStrings = BalanceStrings;
 
+const CompressedParentsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_compressedparents_free(ptr >>> 0, 1));
+/**
+ * An efficient cumulative-sum run-length encoding for the parents-by-level vector in the block header.
+ * @category Consensus
+ */
+class CompressedParents {
+
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(CompressedParents.prototype);
+        obj.__wbg_ptr = ptr;
+        CompressedParentsFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
+    toJSON() {
+        return {
+        };
+    }
+
+    toString() {
+        return JSON.stringify(this);
+    }
+
+    [inspect.custom]() {
+        return Object.assign(Object.create({constructor: this.constructor}), this.toJSON());
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CompressedParentsFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_compressedparents_free(ptr, 0);
+    }
+    /**
+     * Converts the compressed parents to an expanded `JsValue` of `Array<Array<HexString>>`.
+     * @returns {any}
+     */
+    toExpanded() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.compressedparents_toExpanded(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The number of levels in the expanded representation.
+     * @returns {number}
+     */
+    expandedLen() {
+        const ret = wasm.compressedparents_expandedLen(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Get the parent hashes at a specific level.
+     * Returns an array of `HexString`s.
+     * @param {number} index
+     * @returns {any}
+     */
+    get(index) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.compressedparents_get(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {any} js_value
+     */
+    constructor(js_value) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.compressedparents_new(retptr, addHeapObject(js_value));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            CompressedParentsFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+}
+module.exports.CompressedParents = CompressedParents;
+
 const ConsoleConstructorOptionsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_consoleconstructoroptions_free(ptr >>> 0, 1));
@@ -2646,33 +2814,10 @@ class ConsoleConstructorOptions {
         wasm.__wbg_consoleconstructoroptions_free(ptr, 0);
     }
     /**
-     * @param {any} stdout
-     * @param {any} stderr
-     * @param {boolean | null | undefined} ignore_errors
-     * @param {any} color_mod
-     * @param {object | null} [inspect_options]
+     * @param {any} value
      */
-    constructor(stdout, stderr, ignore_errors, color_mod, inspect_options) {
-        const ret = wasm.consoleconstructoroptions_new_with_values(addHeapObject(stdout), addHeapObject(stderr), isLikeNone(ignore_errors) ? 0xFFFFFF : ignore_errors ? 1 : 0, addHeapObject(color_mod), isLikeNone(inspect_options) ? 0 : addHeapObject(inspect_options));
-        this.__wbg_ptr = ret >>> 0;
-        ConsoleConstructorOptionsFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-    /**
-     * @param {any} stdout
-     * @param {any} stderr
-     * @returns {ConsoleConstructorOptions}
-     */
-    static new(stdout, stderr) {
-        const ret = wasm.consoleconstructoroptions_new(addHeapObject(stdout), addHeapObject(stderr));
-        return ConsoleConstructorOptions.__wrap(ret);
-    }
-    /**
-     * @returns {any}
-     */
-    get stdout() {
-        const ret = wasm.consoleconstructoroptions_stdout(this.__wbg_ptr);
-        return takeObject(ret);
+    set stderr(value) {
+        wasm.consoleconstructoroptions_set_stderr(this.__wbg_ptr, addHeapObject(value));
     }
     /**
      * @param {any} value
@@ -2681,37 +2826,11 @@ class ConsoleConstructorOptions {
         wasm.consoleconstructoroptions_set_stdout(this.__wbg_ptr, addHeapObject(value));
     }
     /**
-     * @returns {any}
-     */
-    get stderr() {
-        const ret = wasm.consoleconstructoroptions_stderr(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {any} value
-     */
-    set stderr(value) {
-        wasm.consoleconstructoroptions_set_stderr(this.__wbg_ptr, addHeapObject(value));
-    }
-    /**
      * @returns {boolean | undefined}
      */
     get ignore_errors() {
         const ret = wasm.consoleconstructoroptions_ignore_errors(this.__wbg_ptr);
         return ret === 0xFFFFFF ? undefined : ret !== 0;
-    }
-    /**
-     * @param {boolean | null} [value]
-     */
-    set ignore_errors(value) {
-        wasm.consoleconstructoroptions_set_ignore_errors(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
-    }
-    /**
-     * @returns {any}
-     */
-    get color_mod() {
-        const ret = wasm.consoleconstructoroptions_color_mod(this.__wbg_ptr);
-        return takeObject(ret);
     }
     /**
      * @param {any} value
@@ -2727,13 +2846,163 @@ class ConsoleConstructorOptions {
         return takeObject(ret);
     }
     /**
+     * @param {any} stdout
+     * @param {any} stderr
+     * @param {boolean | null | undefined} ignore_errors
+     * @param {any} color_mod
+     * @param {object | null} [inspect_options]
+     */
+    constructor(stdout, stderr, ignore_errors, color_mod, inspect_options) {
+        const ret = wasm.consoleconstructoroptions_new_with_values(addHeapObject(stdout), addHeapObject(stderr), isLikeNone(ignore_errors) ? 0xFFFFFF : ignore_errors ? 1 : 0, addHeapObject(color_mod), isLikeNone(inspect_options) ? 0 : addHeapObject(inspect_options));
+        this.__wbg_ptr = ret >>> 0;
+        ConsoleConstructorOptionsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {boolean | null} [value]
+     */
+    set ignore_errors(value) {
+        wasm.consoleconstructoroptions_set_ignore_errors(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
+    }
+    /**
      * @param {object | null} [value]
      */
     set inspect_options(value) {
         wasm.consoleconstructoroptions_set_inspect_options(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
+    /**
+     * @param {any} stdout
+     * @param {any} stderr
+     * @returns {ConsoleConstructorOptions}
+     */
+    static new(stdout, stderr) {
+        const ret = wasm.consoleconstructoroptions_new(addHeapObject(stdout), addHeapObject(stderr));
+        return ConsoleConstructorOptions.__wrap(ret);
+    }
+    /**
+     * @returns {any}
+     */
+    get stderr() {
+        const ret = wasm.consoleconstructoroptions_stderr(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {any}
+     */
+    get stdout() {
+        const ret = wasm.consoleconstructoroptions_stdout(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {any}
+     */
+    get color_mod() {
+        const ret = wasm.consoleconstructoroptions_color_mod(this.__wbg_ptr);
+        return takeObject(ret);
+    }
 }
 module.exports.ConsoleConstructorOptions = ConsoleConstructorOptions;
+
+const CovenantBindingFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_covenantbinding_free(ptr >>> 0, 1));
+
+class CovenantBinding {
+
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(CovenantBinding.prototype);
+        obj.__wbg_ptr = ptr;
+        CovenantBindingFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
+    toJSON() {
+        return {
+            covenantId: this.covenantId,
+            authorizingInput: this.authorizingInput,
+        };
+    }
+
+    toString() {
+        return JSON.stringify(this);
+    }
+
+    [inspect.custom]() {
+        return Object.assign(Object.create({constructor: this.constructor}), this.toJSON());
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CovenantBindingFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_covenantbinding_free(ptr, 0);
+    }
+    /**
+     * @returns {object}
+     */
+    toJSON() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.covenantbinding_toJSON(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Hash}
+     */
+    get covenantId() {
+        const ret = wasm.covenantbinding_covenantId(this.__wbg_ptr);
+        return Hash.__wrap(ret);
+    }
+    /**
+     * @param {Hash} v
+     */
+    set covenantId(v) {
+        _assertClass(v, Hash);
+        var ptr0 = v.__destroy_into_raw();
+        wasm.covenantbinding_set_covenantId(this.__wbg_ptr, ptr0);
+    }
+    /**
+     * @returns {number}
+     */
+    get authorizingInput() {
+        const ret = wasm.covenantbinding_authorizingInput(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} v
+     */
+    set authorizingInput(v) {
+        wasm.covenantbinding_set_authorizingInput(this.__wbg_ptr, v);
+    }
+    /**
+     * @param {number} authorizing_input
+     * @param {Hash} covenant_id
+     */
+    constructor(authorizing_input, covenant_id) {
+        _assertClass(covenant_id, Hash);
+        var ptr0 = covenant_id.__destroy_into_raw();
+        const ret = wasm.covenantbinding_new(authorizing_input, ptr0);
+        this.__wbg_ptr = ret >>> 0;
+        CovenantBindingFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+}
+module.exports.CovenantBinding = CovenantBinding;
 
 const CreateHookCallbacksFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
@@ -2751,6 +3020,31 @@ class CreateHookCallbacks {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_createhookcallbacks_free(ptr, 0);
+    }
+    /**
+     * @param {Function} value
+     */
+    set before(value) {
+        wasm.createhookcallbacks_set_before(this.__wbg_ptr, addHeapObject(value));
+    }
+    /**
+     * @param {Function} value
+     */
+    set destroy(value) {
+        wasm.createhookcallbacks_set_destroy(this.__wbg_ptr, addHeapObject(value));
+    }
+    /**
+     * @returns {Function}
+     */
+    get promise_resolve() {
+        const ret = wasm.createhookcallbacks_promise_resolve(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @param {Function} value
+     */
+    set promise_resolve(value) {
+        wasm.createhookcallbacks_set_promise_resolve(this.__wbg_ptr, addHeapObject(value));
     }
     /**
      * @param {Function} init
@@ -2781,25 +3075,6 @@ class CreateHookCallbacks {
         return takeObject(ret);
     }
     /**
-     * @param {Function} value
-     */
-    set init(value) {
-        wasm.createhookcallbacks_set_init(this.__wbg_ptr, addHeapObject(value));
-    }
-    /**
-     * @returns {Function}
-     */
-    get before() {
-        const ret = wasm.createhookcallbacks_before(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {Function} value
-     */
-    set before(value) {
-        wasm.createhookcallbacks_set_before(this.__wbg_ptr, addHeapObject(value));
-    }
-    /**
      * @returns {Function}
      */
     get after() {
@@ -2807,10 +3082,11 @@ class CreateHookCallbacks {
         return takeObject(ret);
     }
     /**
-     * @param {Function} value
+     * @returns {Function}
      */
-    set after(value) {
-        wasm.createhookcallbacks_set_after(this.__wbg_ptr, addHeapObject(value));
+    get before() {
+        const ret = wasm.createhookcallbacks_before(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * @returns {Function}
@@ -2822,21 +3098,14 @@ class CreateHookCallbacks {
     /**
      * @param {Function} value
      */
-    set destroy(value) {
-        wasm.createhookcallbacks_set_destroy(this.__wbg_ptr, addHeapObject(value));
-    }
-    /**
-     * @returns {Function}
-     */
-    get promise_resolve() {
-        const ret = wasm.createhookcallbacks_promise_resolve(this.__wbg_ptr);
-        return takeObject(ret);
+    set init(value) {
+        wasm.createhookcallbacks_set_init(this.__wbg_ptr, addHeapObject(value));
     }
     /**
      * @param {Function} value
      */
-    set promise_resolve(value) {
-        wasm.createhookcallbacks_set_promise_resolve(this.__wbg_ptr, addHeapObject(value));
+    set after(value) {
+        wasm.createhookcallbacks_set_after(this.__wbg_ptr, addHeapObject(value));
     }
 }
 module.exports.CreateHookCallbacks = CreateHookCallbacks;
@@ -2859,6 +3128,52 @@ class CreateReadStreamOptions {
         wasm.__wbg_createreadstreamoptions_free(ptr, 0);
     }
     /**
+     * @returns {boolean | undefined}
+     */
+    get auto_close() {
+        const ret = wasm.createreadstreamoptions_auto_close(this.__wbg_ptr);
+        return ret === 0xFFFFFF ? undefined : ret !== 0;
+    }
+    /**
+     * @returns {boolean | undefined}
+     */
+    get emit_close() {
+        const ret = wasm.createreadstreamoptions_emit_close(this.__wbg_ptr);
+        return ret === 0xFFFFFF ? undefined : ret !== 0;
+    }
+    /**
+     * @param {string | null} [value]
+     */
+    set encoding(value) {
+        wasm.createreadstreamoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    }
+    /**
+     * @param {boolean | null} [value]
+     */
+    set auto_close(value) {
+        wasm.createreadstreamoptions_set_auto_close(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
+    }
+    /**
+     * @param {boolean | null} [value]
+     */
+    set emit_close(value) {
+        wasm.createreadstreamoptions_set_emit_close(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
+    }
+    /**
+     * @returns {number | undefined}
+     */
+    get high_water_mark() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.createreadstreamoptions_high_water_mark(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r2 = getDataViewMemory0().getFloat64(retptr + 8 * 1, true);
+            return r0 === 0 ? undefined : r2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * @param {boolean | null} [auto_close]
      * @param {boolean | null} [emit_close]
      * @param {string | null} [encoding]
@@ -2876,43 +3191,17 @@ class CreateReadStreamOptions {
         return this;
     }
     /**
-     * @returns {boolean | undefined}
+     * @param {number | null} [value]
      */
-    get auto_close() {
-        const ret = wasm.createreadstreamoptions_auto_close(this.__wbg_ptr);
-        return ret === 0xFFFFFF ? undefined : ret !== 0;
+    set high_water_mark(value) {
+        wasm.createreadstreamoptions_set_high_water_mark(this.__wbg_ptr, !isLikeNone(value), isLikeNone(value) ? 0 : value);
     }
     /**
-     * @param {boolean | null} [value]
+     * @returns {number | undefined}
      */
-    set auto_close(value) {
-        wasm.createreadstreamoptions_set_auto_close(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
-    }
-    /**
-     * @returns {boolean | undefined}
-     */
-    get emit_close() {
-        const ret = wasm.createreadstreamoptions_emit_close(this.__wbg_ptr);
-        return ret === 0xFFFFFF ? undefined : ret !== 0;
-    }
-    /**
-     * @param {boolean | null} [value]
-     */
-    set emit_close(value) {
-        wasm.createreadstreamoptions_set_emit_close(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
-    }
-    /**
-     * @returns {string | undefined}
-     */
-    get encoding() {
-        const ret = wasm.createreadstreamoptions_encoding(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set encoding(value) {
-        wasm.createreadstreamoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    get fd() {
+        const ret = wasm.createreadstreamoptions_fd(this.__wbg_ptr);
+        return ret === 0x100000001 ? undefined : ret;
     }
     /**
      * @returns {number | undefined}
@@ -2929,58 +3218,6 @@ class CreateReadStreamOptions {
         }
     }
     /**
-     * @param {number | null} [value]
-     */
-    set end(value) {
-        wasm.createreadstreamoptions_set_end(this.__wbg_ptr, !isLikeNone(value), isLikeNone(value) ? 0 : value);
-    }
-    /**
-     * @returns {number | undefined}
-     */
-    get fd() {
-        const ret = wasm.createreadstreamoptions_fd(this.__wbg_ptr);
-        return ret === 0x100000001 ? undefined : ret;
-    }
-    /**
-     * @param {number | null} [value]
-     */
-    set fd(value) {
-        wasm.createreadstreamoptions_set_fd(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
-    }
-    /**
-     * @returns {string | undefined}
-     */
-    get flags() {
-        const ret = wasm.createreadstreamoptions_flags(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set flags(value) {
-        wasm.createreadstreamoptions_set_flags(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
-    }
-    /**
-     * @returns {number | undefined}
-     */
-    get high_water_mark() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.createreadstreamoptions_high_water_mark(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r2 = getDataViewMemory0().getFloat64(retptr + 8 * 1, true);
-            return r0 === 0 ? undefined : r2;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {number | null} [value]
-     */
-    set high_water_mark(value) {
-        wasm.createreadstreamoptions_set_high_water_mark(this.__wbg_ptr, !isLikeNone(value), isLikeNone(value) ? 0 : value);
-    }
-    /**
      * @returns {number | undefined}
      */
     get mode() {
@@ -2988,10 +3225,11 @@ class CreateReadStreamOptions {
         return ret === 0x100000001 ? undefined : ret;
     }
     /**
-     * @param {number | null} [value]
+     * @returns {string | undefined}
      */
-    set mode(value) {
-        wasm.createreadstreamoptions_set_mode(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
+    get flags() {
+        const ret = wasm.createreadstreamoptions_flags(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * @returns {number | undefined}
@@ -3006,6 +3244,37 @@ class CreateReadStreamOptions {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * @param {number | null} [value]
+     */
+    set fd(value) {
+        wasm.createreadstreamoptions_set_fd(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
+    }
+    /**
+     * @param {number | null} [value]
+     */
+    set end(value) {
+        wasm.createreadstreamoptions_set_end(this.__wbg_ptr, !isLikeNone(value), isLikeNone(value) ? 0 : value);
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get encoding() {
+        const ret = wasm.createreadstreamoptions_encoding(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @param {number | null} [value]
+     */
+    set mode(value) {
+        wasm.createreadstreamoptions_set_mode(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
+    }
+    /**
+     * @param {string | null} [value]
+     */
+    set flags(value) {
+        wasm.createreadstreamoptions_set_flags(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
      * @param {number | null} [value]
@@ -3034,6 +3303,38 @@ class CreateWriteStreamOptions {
         wasm.__wbg_createwritestreamoptions_free(ptr, 0);
     }
     /**
+     * @returns {boolean | undefined}
+     */
+    get auto_close() {
+        const ret = wasm.createwritestreamoptions_auto_close(this.__wbg_ptr);
+        return ret === 0xFFFFFF ? undefined : ret !== 0;
+    }
+    /**
+     * @returns {boolean | undefined}
+     */
+    get emit_close() {
+        const ret = wasm.createwritestreamoptions_emit_close(this.__wbg_ptr);
+        return ret === 0xFFFFFF ? undefined : ret !== 0;
+    }
+    /**
+     * @param {string | null} [value]
+     */
+    set encoding(value) {
+        wasm.createwritestreamoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    }
+    /**
+     * @param {boolean | null} [value]
+     */
+    set auto_close(value) {
+        wasm.createwritestreamoptions_set_auto_close(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
+    }
+    /**
+     * @param {boolean | null} [value]
+     */
+    set emit_close(value) {
+        wasm.createwritestreamoptions_set_emit_close(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
+    }
+    /**
      * @param {boolean | null} [auto_close]
      * @param {boolean | null} [emit_close]
      * @param {string | null} [encoding]
@@ -3049,69 +3350,11 @@ class CreateWriteStreamOptions {
         return this;
     }
     /**
-     * @returns {boolean | undefined}
-     */
-    get auto_close() {
-        const ret = wasm.createwritestreamoptions_auto_close(this.__wbg_ptr);
-        return ret === 0xFFFFFF ? undefined : ret !== 0;
-    }
-    /**
-     * @param {boolean | null} [value]
-     */
-    set auto_close(value) {
-        wasm.createwritestreamoptions_set_auto_close(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
-    }
-    /**
-     * @returns {boolean | undefined}
-     */
-    get emit_close() {
-        const ret = wasm.createwritestreamoptions_emit_close(this.__wbg_ptr);
-        return ret === 0xFFFFFF ? undefined : ret !== 0;
-    }
-    /**
-     * @param {boolean | null} [value]
-     */
-    set emit_close(value) {
-        wasm.createwritestreamoptions_set_emit_close(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
-    }
-    /**
-     * @returns {string | undefined}
-     */
-    get encoding() {
-        const ret = wasm.createwritestreamoptions_encoding(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set encoding(value) {
-        wasm.createwritestreamoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
-    }
-    /**
      * @returns {number | undefined}
      */
     get fd() {
         const ret = wasm.createwritestreamoptions_fd(this.__wbg_ptr);
         return ret === 0x100000001 ? undefined : ret;
-    }
-    /**
-     * @param {number | null} [value]
-     */
-    set fd(value) {
-        wasm.createwritestreamoptions_set_fd(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
-    }
-    /**
-     * @returns {string | undefined}
-     */
-    get flags() {
-        const ret = wasm.createwritestreamoptions_flags(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set flags(value) {
-        wasm.createwritestreamoptions_set_flags(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
      * @returns {number | undefined}
@@ -3121,10 +3364,11 @@ class CreateWriteStreamOptions {
         return ret === 0x100000001 ? undefined : ret;
     }
     /**
-     * @param {number | null} [value]
+     * @returns {string | undefined}
      */
-    set mode(value) {
-        wasm.createwritestreamoptions_set_mode(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
+    get flags() {
+        const ret = wasm.createwritestreamoptions_flags(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * @returns {number | undefined}
@@ -3139,6 +3383,31 @@ class CreateWriteStreamOptions {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * @param {number | null} [value]
+     */
+    set fd(value) {
+        wasm.createwritestreamoptions_set_fd(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get encoding() {
+        const ret = wasm.createwritestreamoptions_encoding(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @param {number | null} [value]
+     */
+    set mode(value) {
+        wasm.createwritestreamoptions_set_mode(this.__wbg_ptr, isLikeNone(value) ? 0x100000001 : (value) >>> 0);
+    }
+    /**
+     * @param {string | null} [value]
+     */
+    set flags(value) {
+        wasm.createwritestreamoptions_set_flags(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
      * @param {number | null} [value]
@@ -3188,6 +3457,25 @@ class CryptoBox {
         wasm.__wbg_cryptobox_free(ptr, 0);
     }
     /**
+     * @returns {string}
+     */
+    get publicKey() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.cryptobox_publicKey(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @param {CryptoBoxPrivateKey | HexString | Uint8Array} secretKey
      * @param {CryptoBoxPublicKey | HexString | Uint8Array} peerPublicKey
      */
@@ -3211,36 +3499,17 @@ class CryptoBox {
         }
     }
     /**
+     * @param {string} base64string
      * @returns {string}
      */
-    get publicKey() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.cryptobox_publicKey(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @param {string} plaintext
-     * @returns {string}
-     */
-    encrypt(plaintext) {
+    decrypt(base64string) {
         let deferred3_0;
         let deferred3_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(plaintext, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const ptr0 = passStringToWasm0(base64string, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
             const len0 = WASM_VECTOR_LEN;
-            wasm.cryptobox_encrypt(retptr, this.__wbg_ptr, ptr0, len0);
+            wasm.cryptobox_decrypt(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -3260,17 +3529,17 @@ class CryptoBox {
         }
     }
     /**
-     * @param {string} base64string
+     * @param {string} plaintext
      * @returns {string}
      */
-    decrypt(base64string) {
+    encrypt(plaintext) {
         let deferred3_0;
         let deferred3_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(base64string, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const ptr0 = passStringToWasm0(plaintext, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
             const len0 = WASM_VECTOR_LEN;
-            wasm.cryptobox_decrypt(retptr, this.__wbg_ptr, ptr0, len0);
+            wasm.cryptobox_encrypt(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -3312,6 +3581,13 @@ class CryptoBoxPrivateKey {
         wasm.__wbg_cryptoboxprivatekey_free(ptr, 0);
     }
     /**
+     * @returns {CryptoBoxPublicKey}
+     */
+    to_public_key() {
+        const ret = wasm.cryptoboxprivatekey_to_public_key(this.__wbg_ptr);
+        return CryptoBoxPublicKey.__wrap(ret);
+    }
+    /**
      * @param {HexString | Uint8Array} secretKey
      */
     constructor(secretKey) {
@@ -3330,13 +3606,6 @@ class CryptoBoxPrivateKey {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
-    }
-    /**
-     * @returns {CryptoBoxPublicKey}
-     */
-    to_public_key() {
-        const ret = wasm.cryptoboxprivatekey_to_public_key(this.__wbg_ptr);
-        return CryptoBoxPublicKey.__wrap(ret);
     }
 }
 module.exports.CryptoBoxPrivateKey = CryptoBoxPrivateKey;
@@ -3369,6 +3638,25 @@ class CryptoBoxPublicKey {
         wasm.__wbg_cryptoboxpublickey_free(ptr, 0);
     }
     /**
+     * @returns {string}
+     */
+    toString() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.cryptoboxpublickey_toString(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @param {HexString | Uint8Array} publicKey
      */
     constructor(publicKey) {
@@ -3386,25 +3674,6 @@ class CryptoBoxPublicKey {
             return this;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    toString() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.cryptoboxpublickey_toString(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
 }
@@ -3441,6 +3710,14 @@ class DerivationPath {
         wasm.__wbg_derivationpath_free(ptr, 0);
     }
     /**
+     * Get the count of [`ChildNumber`] values in this derivation path.
+     * @returns {number}
+     */
+    length() {
+        const ret = wasm.derivationpath_length(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @param {string} path
      */
     constructor(path) {
@@ -3463,32 +3740,6 @@ class DerivationPath {
         }
     }
     /**
-     * Is this derivation path empty? (i.e. the root)
-     * @returns {boolean}
-     */
-    isEmpty() {
-        const ret = wasm.derivationpath_isEmpty(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * Get the count of [`ChildNumber`] values in this derivation path.
-     * @returns {number}
-     */
-    length() {
-        const ret = wasm.derivationpath_length(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * Get the parent [`DerivationPath`] for the current one.
-     *
-     * Returns `Undefined` if this is already the root path.
-     * @returns {DerivationPath | undefined}
-     */
-    parent() {
-        const ret = wasm.derivationpath_parent(this.__wbg_ptr);
-        return ret === 0 ? undefined : DerivationPath.__wrap(ret);
-    }
-    /**
      * Push a [`ChildNumber`] onto an existing derivation path.
      * @param {number} child_number
      * @param {boolean | null} [hardened]
@@ -3505,6 +3756,16 @@ class DerivationPath {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * Get the parent [`DerivationPath`] for the current one.
+     *
+     * Returns `Undefined` if this is already the root path.
+     * @returns {DerivationPath | undefined}
+     */
+    parent() {
+        const ret = wasm.derivationpath_parent(this.__wbg_ptr);
+        return ret === 0 ? undefined : DerivationPath.__wrap(ret);
     }
     /**
      * @returns {string}
@@ -3525,8 +3786,79 @@ class DerivationPath {
             wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
+    /**
+     * Is this derivation path empty? (i.e. the root)
+     * @returns {boolean}
+     */
+    isEmpty() {
+        const ret = wasm.derivationpath_isEmpty(this.__wbg_ptr);
+        return ret !== 0;
+    }
 }
 module.exports.DerivationPath = DerivationPath;
+
+const FinalizedR0ScriptFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_finalizedr0script_free(ptr >>> 0, 1));
+/**
+ * Result of finalizing an ZkScriptBuilder.
+ *
+ * `sigScript` is the spending script — set this on the transaction input.
+ * `redeemScript` is the inner commit script — hash this with
+ * `pay_to_script_hash_script` to derive the P2SH script-public-key.
+ */
+class FinalizedR0Script {
+
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(FinalizedR0Script.prototype);
+        obj.__wbg_ptr = ptr;
+        FinalizedR0ScriptFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
+    toJSON() {
+        return {
+            sigScript: this.sigScript,
+            redeemScript: this.redeemScript,
+        };
+    }
+
+    toString() {
+        return JSON.stringify(this);
+    }
+
+    [inspect.custom]() {
+        return Object.assign(Object.create({constructor: this.constructor}), this.toJSON());
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        FinalizedR0ScriptFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_finalizedr0script_free(ptr, 0);
+    }
+    /**
+     * @returns {HexString}
+     */
+    get sigScript() {
+        const ret = wasm.finalizedr0script_sigScript(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {HexString}
+     */
+    get redeemScript() {
+        const ret = wasm.finalizedr0script_redeemScript(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+}
+module.exports.FinalizedR0Script = FinalizedR0Script;
 
 const FormatInputPathObjectFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
@@ -3567,6 +3899,20 @@ class FormatInputPathObject {
         return this;
     }
     /**
+     * @returns {string | undefined}
+     */
+    get dir() {
+        const ret = wasm.formatinputpathobject_dir(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get ext() {
+        const ret = wasm.formatinputpathobject_ext(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
      * @returns {FormatInputPathObject}
      */
     static new() {
@@ -3581,16 +3927,17 @@ class FormatInputPathObject {
         return takeObject(ret);
     }
     /**
-     * @param {string | null} [value]
+     * @returns {string | undefined}
      */
-    set base(value) {
-        wasm.formatinputpathobject_set_base(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    get name() {
+        const ret = wasm.formatinputpathobject_name(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * @returns {string | undefined}
      */
-    get dir() {
-        const ret = wasm.formatinputpathobject_dir(this.__wbg_ptr);
+    get root() {
+        const ret = wasm.formatinputpathobject_root(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
@@ -3600,37 +3947,22 @@ class FormatInputPathObject {
         wasm.formatinputpathobject_set_dir(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
-     * @returns {string | undefined}
-     */
-    get ext() {
-        const ret = wasm.formatinputpathobject_ext(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
      * @param {string | null} [value]
      */
     set ext(value) {
         wasm.formatinputpathobject_set_ext(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
-     * @returns {string | undefined}
+     * @param {string | null} [value]
      */
-    get name() {
-        const ret = wasm.formatinputpathobject_name(this.__wbg_ptr);
-        return takeObject(ret);
+    set base(value) {
+        wasm.formatinputpathobject_set_base(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
      * @param {string | null} [value]
      */
     set name(value) {
         wasm.formatinputpathobject_set_name(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
-    }
-    /**
-     * @returns {string | undefined}
-     */
-    get root() {
-        const ret = wasm.formatinputpathobject_root(this.__wbg_ptr);
-        return takeObject(ret);
     }
     /**
      * @param {string | null} [value]
@@ -3702,6 +4034,21 @@ class Generator {
         wasm.__wbg_generator_free(ptr, 0);
     }
     /**
+     * Generate next transaction
+     * @returns {Promise<any>}
+     */
+    next() {
+        const ret = wasm.generator_next(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {Promise<GeneratorSummary>}
+     */
+    estimate() {
+        const ret = wasm.generator_estimate(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
      * @param {IGeneratorSettingsObject} args
      */
     constructor(args) {
@@ -3720,21 +4067,6 @@ class Generator {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
-    }
-    /**
-     * Generate next transaction
-     * @returns {Promise<any>}
-     */
-    next() {
-        const ret = wasm.generator_next(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @returns {Promise<GeneratorSummary>}
-     */
-    estimate() {
-        const ret = wasm.generator_estimate(this.__wbg_ptr);
-        return takeObject(ret);
     }
     /**
      * @returns {GeneratorSummary}
@@ -3772,12 +4104,12 @@ class GeneratorSummary {
     toJSON() {
         return {
             networkType: this.networkType,
-            utxos: this.utxos,
             fees: this.fees,
             mass: this.mass,
-            transactions: this.transactions,
-            finalAmount: this.finalAmount,
+            utxos: this.utxos,
             finalTransactionId: this.finalTransactionId,
+            finalAmount: this.finalAmount,
+            transactions: this.transactions,
         };
     }
 
@@ -3808,13 +4140,6 @@ class GeneratorSummary {
         return ret;
     }
     /**
-     * @returns {number}
-     */
-    get utxos() {
-        const ret = wasm.generatorsummary_utxos(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
      * @returns {bigint}
      */
     get fees() {
@@ -3831,16 +4156,9 @@ class GeneratorSummary {
     /**
      * @returns {number}
      */
-    get transactions() {
-        const ret = wasm.generatorsummary_transactions(this.__wbg_ptr);
+    get utxos() {
+        const ret = wasm.generatorsummary_utxos(this.__wbg_ptr);
         return ret >>> 0;
-    }
-    /**
-     * @returns {bigint | undefined}
-     */
-    get finalAmount() {
-        const ret = wasm.generatorsummary_finalAmount(this.__wbg_ptr);
-        return takeObject(ret);
     }
     /**
      * @returns {string | undefined}
@@ -3861,8 +4179,156 @@ class GeneratorSummary {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
+    /**
+     * @returns {bigint | undefined}
+     */
+    get finalAmount() {
+        const ret = wasm.generatorsummary_finalAmount(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {number}
+     */
+    get transactions() {
+        const ret = wasm.generatorsummary_transactions(this.__wbg_ptr);
+        return ret >>> 0;
+    }
 }
 module.exports.GeneratorSummary = GeneratorSummary;
+
+const GenesisCovenantGroupFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_genesiscovenantgroup_free(ptr >>> 0, 1));
+/**
+ * A genesis covenant group for bulk covenant binding population.
+ *
+ * All listed outputs are bound to the same covenant id, derived from the
+ * authorizing input outpoint and this exact ordered output list.
+ * @category Consensus
+ */
+class GenesisCovenantGroup {
+
+    toJSON() {
+        return {
+            outputs: this.outputs,
+            authorizingInput: this.authorizingInput,
+        };
+    }
+
+    toString() {
+        return JSON.stringify(this);
+    }
+
+    [inspect.custom]() {
+        return Object.assign(Object.create({constructor: this.constructor}), this.toJSON());
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        GenesisCovenantGroupFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_genesiscovenantgroup_free(ptr, 0);
+    }
+    /**
+     * @returns {string}
+     */
+    toString() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.genesiscovenantgroup_toString(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {object}
+     */
+    toJSON() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.genesiscovenantgroup_toJSON(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Array<number>}
+     */
+    get outputs() {
+        const ret = wasm.genesiscovenantgroup_outputs(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @param {Array<number>} outputs
+     */
+    set outputs(outputs) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.genesiscovenantgroup_set_outputs(retptr, this.__wbg_ptr, addHeapObject(outputs));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get authorizingInput() {
+        const ret = wasm.genesiscovenantgroup_authorizingInput(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} value
+     */
+    set authorizingInput(value) {
+        wasm.genesiscovenantgroup_set_authorizingInput(this.__wbg_ptr, value);
+    }
+    /**
+     * @param {number} authorizing_input
+     * @param {Array<number>} outputs
+     */
+    constructor(authorizing_input, outputs) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.genesiscovenantgroup_ctor(retptr, authorizing_input, addHeapObject(outputs));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            GenesisCovenantGroupFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+}
+module.exports.GenesisCovenantGroup = GenesisCovenantGroup;
 
 const GetNameOptionsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
@@ -3890,41 +4356,10 @@ class GetNameOptions {
         wasm.__wbg_getnameoptions_free(ptr, 0);
     }
     /**
-     * @param {number | null | undefined} family
-     * @param {string} host
-     * @param {string} local_address
-     * @param {number} port
-     * @returns {GetNameOptions}
-     */
-    static new(family, host, local_address, port) {
-        const ret = wasm.getnameoptions_new(isLikeNone(family) ? 0xFFFFFF : family, addHeapObject(host), addHeapObject(local_address), port);
-        return GetNameOptions.__wrap(ret);
-    }
-    /**
-     * @returns {number | undefined}
-     */
-    get family() {
-        const ret = wasm.getnameoptions_family(this.__wbg_ptr);
-        return ret === 0xFFFFFF ? undefined : ret;
-    }
-    /**
      * @param {number | null} [value]
      */
     set family(value) {
         wasm.getnameoptions_set_family(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value);
-    }
-    /**
-     * @returns {string}
-     */
-    get host() {
-        const ret = wasm.getnameoptions_host(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {string} value
-     */
-    set host(value) {
-        wasm.getnameoptions_set_host(this.__wbg_ptr, addHeapObject(value));
     }
     /**
      * @returns {string}
@@ -3940,11 +4375,42 @@ class GetNameOptions {
         wasm.getnameoptions_set_local_address(this.__wbg_ptr, addHeapObject(value));
     }
     /**
+     * @param {number | null | undefined} family
+     * @param {string} host
+     * @param {string} local_address
+     * @param {number} port
+     * @returns {GetNameOptions}
+     */
+    static new(family, host, local_address, port) {
+        const ret = wasm.getnameoptions_new(isLikeNone(family) ? 0xFFFFFF : family, addHeapObject(host), addHeapObject(local_address), port);
+        return GetNameOptions.__wrap(ret);
+    }
+    /**
+     * @returns {string}
+     */
+    get host() {
+        const ret = wasm.getnameoptions_host(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
      * @returns {number}
      */
     get port() {
         const ret = wasm.getnameoptions_port(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * @returns {number | undefined}
+     */
+    get family() {
+        const ret = wasm.getnameoptions_family(this.__wbg_ptr);
+        return ret === 0xFFFFFF ? undefined : ret;
+    }
+    /**
+     * @param {string} value
+     */
+    set host(value) {
+        wasm.getnameoptions_set_host(this.__wbg_ptr, addHeapObject(value));
     }
     /**
      * @param {number} value
@@ -4027,19 +4493,19 @@ class Header {
 
     toJSON() {
         return {
+            blueScore: this.blueScore,
             version: this.version,
             timestamp: this.timestamp,
+            hash: this.hash,
+            pruningPoint: this.pruningPoint,
+            utxoCommitment: this.utxoCommitment,
+            hashMerkleRoot: this.hashMerkleRoot,
+            parentsByLevel: this.parentsByLevel,
+            acceptedIdMerkleRoot: this.acceptedIdMerkleRoot,
             bits: this.bits,
             nonce: this.nonce,
-            daaScore: this.daaScore,
-            blueScore: this.blueScore,
-            hash: this.hash,
-            hashMerkleRoot: this.hashMerkleRoot,
-            acceptedIdMerkleRoot: this.acceptedIdMerkleRoot,
-            utxoCommitment: this.utxoCommitment,
-            pruningPoint: this.pruningPoint,
-            parentsByLevel: this.parentsByLevel,
             blueWork: this.blueWork,
+            daaScore: this.daaScore,
         };
     }
 
@@ -4061,6 +4527,13 @@ class Header {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_header_free(ptr, 0);
+    }
+    /**
+     * @returns {bigint}
+     */
+    get blueScore() {
+        const ret = wasm.header_blue_score(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
     }
     /**
      * @param {Header | IHeader | IRawHeader} js_value
@@ -4104,28 +4577,6 @@ class Header {
         }
     }
     /**
-     * Obtain `JSON` representation of the header. JSON representation
-     * should be obtained using WASM, to ensure proper serialization of
-     * big integers.
-     * @returns {string}
-     */
-    asJSON() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.header_asJSON(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
      * @returns {number}
      */
     get version() {
@@ -4146,56 +4597,16 @@ class Header {
         return BigInt.asUintN(64, ret);
     }
     /**
-     * @param {bigint} timestamp
-     */
-    set timestamp(timestamp) {
-        wasm.header_set_timestamp(this.__wbg_ptr, timestamp);
-    }
-    /**
-     * @returns {number}
-     */
-    get bits() {
-        const ret = wasm.header_bits(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @param {number} bits
-     */
-    set bits(bits) {
-        wasm.header_set_bits(this.__wbg_ptr, bits);
-    }
-    /**
-     * @returns {bigint}
-     */
-    get nonce() {
-        const ret = wasm.header_nonce(this.__wbg_ptr);
-        return BigInt.asUintN(64, ret);
-    }
-    /**
-     * @param {bigint} nonce
-     */
-    set nonce(nonce) {
-        wasm.header_set_nonce(this.__wbg_ptr, nonce);
-    }
-    /**
-     * @returns {bigint}
-     */
-    get daaScore() {
-        const ret = wasm.header_daa_score(this.__wbg_ptr);
-        return BigInt.asUintN(64, ret);
-    }
-    /**
      * @param {bigint} daa_score
      */
     set daaScore(daa_score) {
         wasm.header_set_daa_score(this.__wbg_ptr, daa_score);
     }
     /**
-     * @returns {bigint}
+     * @param {bigint} timestamp
      */
-    get blueScore() {
-        const ret = wasm.header_blue_score(this.__wbg_ptr);
-        return BigInt.asUintN(64, ret);
+    set timestamp(timestamp) {
+        wasm.header_set_timestamp(this.__wbg_ptr, timestamp);
     }
     /**
      * @param {bigint} blue_score
@@ -4212,6 +4623,63 @@ class Header {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.header_get_hash_as_hex(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    getBlueWorkAsHex() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.header_getBlueWorkAsHex(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    get pruningPoint() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.header_get_pruning_point_as_hex(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    get utxoCommitment() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.header_get_utxo_commitment_as_hex(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             deferred1_0 = r0;
@@ -4244,8 +4712,27 @@ class Header {
     /**
      * @param {any} js_value
      */
-    set hashMerkleRoot(js_value) {
-        wasm.header_set_hash_merkle_root_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
+    set blueWork(js_value) {
+        wasm.header_set_blue_work_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
+    }
+    /**
+     * @param {any} js_value
+     */
+    set pruningPoint(js_value) {
+        wasm.header_set_pruning_point_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
+    }
+    /**
+     * @returns {any}
+     */
+    get parentsByLevel() {
+        const ret = wasm.header_get_parents_by_level_as_js_value(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @param {any} js_value
+     */
+    set utxoCommitment(js_value) {
+        wasm.header_set_utxo_commitment_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
     }
     /**
      * @returns {string}
@@ -4269,71 +4756,62 @@ class Header {
     /**
      * @param {any} js_value
      */
-    set acceptedIdMerkleRoot(js_value) {
-        wasm.header_set_accepted_id_merkle_root_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
-    }
-    /**
-     * @returns {string}
-     */
-    get utxoCommitment() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.header_get_utxo_commitment_as_hex(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @param {any} js_value
-     */
-    set utxoCommitment(js_value) {
-        wasm.header_set_utxo_commitment_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
-    }
-    /**
-     * @returns {string}
-     */
-    get pruningPoint() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.header_get_pruning_point_as_hex(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @param {any} js_value
-     */
-    set pruningPoint(js_value) {
-        wasm.header_set_pruning_point_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
-    }
-    /**
-     * @returns {any}
-     */
-    get parentsByLevel() {
-        const ret = wasm.header_get_parents_by_level_as_js_value(this.__wbg_ptr);
-        return takeObject(ret);
+    set hashMerkleRoot(js_value) {
+        wasm.header_set_hash_merkle_root_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
     }
     /**
      * @param {any} js_value
      */
     set parentsByLevel(js_value) {
         wasm.header_set_parents_by_level_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
+    }
+    /**
+     * @param {any} js_value
+     */
+    set acceptedIdMerkleRoot(js_value) {
+        wasm.header_set_accepted_id_merkle_root_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
+    }
+    /**
+     * @returns {number}
+     */
+    get bits() {
+        const ret = wasm.header_bits(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {bigint}
+     */
+    get nonce() {
+        const ret = wasm.header_nonce(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * Obtain `JSON` representation of the header. JSON representation
+     * should be obtained using WASM, to ensure proper serialization of
+     * big integers.
+     * @returns {string}
+     */
+    asJSON() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.header_asJSON(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @param {number} bits
+     */
+    set bits(bits) {
+        wasm.header_set_bits(this.__wbg_ptr, bits);
     }
     /**
      * @returns {bigint}
@@ -4343,29 +4821,17 @@ class Header {
         return takeObject(ret);
     }
     /**
-     * @returns {string}
+     * @returns {bigint}
      */
-    getBlueWorkAsHex() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.header_getBlueWorkAsHex(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
+    get daaScore() {
+        const ret = wasm.header_daa_score(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
     }
     /**
-     * @param {any} js_value
+     * @param {bigint} nonce
      */
-    set blueWork(js_value) {
-        wasm.header_set_blue_work_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
+    set nonce(nonce) {
+        wasm.header_set_nonce(this.__wbg_ptr, nonce);
     }
 }
 module.exports.Header = Header;
@@ -4415,6 +4881,30 @@ class Keypair {
         wasm.__wbg_keypair_free(ptr, 0);
     }
     /**
+     * Get the [`Address`] of this Keypair's [`PublicKey`].
+     * Receives a [`NetworkType`](kaspa_consensus_core::network::NetworkType)
+     * to determine the prefix of the address.
+     * JavaScript: `let address = keypair.toAddress(NetworkType.MAINNET);`.
+     * @param {NetworkType | NetworkId | string} network
+     * @returns {Address}
+     */
+    toAddress(network) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.keypair_toAddress(retptr, this.__wbg_ptr, addBorrowedObject(network));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return Address.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
      * Get the [`PublicKey`] of this [`Keypair`].
      * @returns {string}
      */
@@ -4455,35 +4945,25 @@ class Keypair {
         }
     }
     /**
-     * Get the `XOnlyPublicKey` of this [`Keypair`].
-     * @returns {any}
+     * Create a new [`Keypair`] from a [`PrivateKey`].
+     * JavaScript: `let privkey = new PrivateKey(hexString); let keypair = privkey.toKeypair();`.
+     * @param {PrivateKey} secret_key
+     * @returns {Keypair}
      */
-    get xOnlyPublicKey() {
-        const ret = wasm.keypair_get_xonly_public_key(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Get the [`Address`] of this Keypair's [`PublicKey`].
-     * Receives a [`NetworkType`](kaspa_consensus_core::network::NetworkType)
-     * to determine the prefix of the address.
-     * JavaScript: `let address = keypair.toAddress(NetworkType.MAINNET);`.
-     * @param {NetworkType | NetworkId | string} network
-     * @returns {Address}
-     */
-    toAddress(network) {
+    static fromPrivateKey(secret_key) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.keypair_toAddress(retptr, this.__wbg_ptr, addBorrowedObject(network));
+            _assertClass(secret_key, PrivateKey);
+            wasm.keypair_fromPrivateKey(retptr, secret_key.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
             if (r2) {
                 throw takeObject(r1);
             }
-            return Address.__wrap(r0);
+            return Keypair.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
         }
     }
     /**
@@ -4511,6 +4991,14 @@ class Keypair {
         }
     }
     /**
+     * Get the `XOnlyPublicKey` of this [`Keypair`].
+     * @returns {any}
+     */
+    get xOnlyPublicKey() {
+        const ret = wasm.keypair_get_xonly_public_key(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
      * Create a new random [`Keypair`].
      * JavaScript: `let keypair = Keypair::random();`.
      * @returns {Keypair}
@@ -4519,28 +5007,6 @@ class Keypair {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.keypair_random(retptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return Keypair.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Create a new [`Keypair`] from a [`PrivateKey`].
-     * JavaScript: `let privkey = new PrivateKey(hexString); let keypair = privkey.toKeypair();`.
-     * @param {PrivateKey} secret_key
-     * @returns {Keypair}
-     */
-    static fromPrivateKey(secret_key) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            _assertClass(secret_key, PrivateKey);
-            wasm.keypair_fromPrivateKey(retptr, secret_key.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -4581,6 +5047,12 @@ class MkdtempSyncOptions {
         wasm.__wbg_mkdtempsyncoptions_free(ptr, 0);
     }
     /**
+     * @param {string | null} [value]
+     */
+    set encoding(value) {
+        wasm.mkdtempsyncoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    }
+    /**
      * @param {string | null} [encoding]
      */
     constructor(encoding) {
@@ -4602,12 +5074,6 @@ class MkdtempSyncOptions {
     get encoding() {
         const ret = wasm.mkdtempsyncoptions_encoding(this.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set encoding(value) {
-        wasm.mkdtempsyncoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
 }
 module.exports.MkdtempSyncOptions = MkdtempSyncOptions;
@@ -4657,6 +5123,14 @@ class Mnemonic {
     }
     /**
      * @param {string} phrase
+     */
+    set phrase(phrase) {
+        const ptr0 = passStringToWasm0(phrase, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.mnemonic_set_phrase(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * @param {string} phrase
      * @param {Language | null} [language]
      */
     constructor(phrase, language) {
@@ -4679,16 +5153,26 @@ class Mnemonic {
         }
     }
     /**
-     * Validate mnemonic phrase. Returns `true` if the phrase is valid, `false` otherwise.
-     * @param {string} phrase
-     * @param {Language | null} [language]
-     * @returns {boolean}
+     * @param {string | null} [password]
+     * @returns {string}
      */
-    static validate(phrase, language) {
-        const ptr0 = passStringToWasm0(phrase, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.mnemonic_validate(ptr0, len0, isLikeNone(language) ? 1 : language);
-        return ret !== 0;
+    toSeed(password) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            var ptr0 = isLikeNone(password) ? 0 : passStringToWasm0(password, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            var len0 = WASM_VECTOR_LEN;
+            wasm.mnemonic_toSeed(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred2_0 = r0;
+            deferred2_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
+        }
     }
     /**
      * @returns {string}
@@ -4718,25 +5202,6 @@ class Mnemonic {
         wasm.mnemonic_set_entropy(this.__wbg_ptr, ptr0, len0);
     }
     /**
-     * @param {number | null} [word_count]
-     * @returns {Mnemonic}
-     */
-    static random(word_count) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.mnemonic_random(retptr, isLikeNone(word_count) ? 0x100000001 : (word_count) >>> 0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return Mnemonic.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
      * @returns {string}
      */
     get phrase() {
@@ -4756,34 +5221,35 @@ class Mnemonic {
         }
     }
     /**
-     * @param {string} phrase
+     * @param {number | null} [word_count]
+     * @returns {Mnemonic}
      */
-    set phrase(phrase) {
-        const ptr0 = passStringToWasm0(phrase, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-        const len0 = WASM_VECTOR_LEN;
-        wasm.mnemonic_set_phrase(this.__wbg_ptr, ptr0, len0);
-    }
-    /**
-     * @param {string | null} [password]
-     * @returns {string}
-     */
-    toSeed(password) {
-        let deferred2_0;
-        let deferred2_1;
+    static random(word_count) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            var ptr0 = isLikeNone(password) ? 0 : passStringToWasm0(password, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-            var len0 = WASM_VECTOR_LEN;
-            wasm.mnemonic_toSeed(retptr, this.__wbg_ptr, ptr0, len0);
+            wasm.mnemonic_random(retptr, isLikeNone(word_count) ? 0x100000001 : (word_count) >>> 0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred2_0 = r0;
-            deferred2_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return Mnemonic.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
         }
+    }
+    /**
+     * Validate mnemonic phrase. Returns `true` if the phrase is valid, `false` otherwise.
+     * @param {string} phrase
+     * @param {Language | null} [language]
+     * @returns {boolean}
+     */
+    static validate(phrase, language) {
+        const ptr0 = passStringToWasm0(phrase, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.mnemonic_validate(ptr0, len0, isLikeNone(language) ? 1 : language);
+        return ret !== 0;
     }
 }
 module.exports.Mnemonic = Mnemonic;
@@ -4814,19 +5280,19 @@ class NetServerOptions {
         return ret === 0xFFFFFF ? undefined : ret !== 0;
     }
     /**
-     * @param {boolean | null} [value]
-     */
-    set allow_half_open(value) {
-        const ptr = this.__destroy_into_raw();
-        wasm.netserveroptions_set_allow_half_open(ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
-    }
-    /**
      * @returns {boolean | undefined}
      */
     get pause_on_connect() {
         const ptr = this.__destroy_into_raw();
         const ret = wasm.netserveroptions_pause_on_connect(ptr);
         return ret === 0xFFFFFF ? undefined : ret !== 0;
+    }
+    /**
+     * @param {boolean | null} [value]
+     */
+    set allow_half_open(value) {
+        const ptr = this.__destroy_into_raw();
+        wasm.netserveroptions_set_allow_half_open(ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
     }
     /**
      * @param {boolean | null} [value]
@@ -4912,6 +5378,44 @@ class NetworkId {
         wasm.__wbg_set_networkid_suffix(this.__wbg_ptr, isLikeNone(arg0) ? 0x100000001 : (arg0) >>> 0);
     }
     /**
+     * @returns {string}
+     */
+    toString() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.networkid_id(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    addressPrefix() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.networkid_addressPrefix(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @param {any} value
      */
     constructor(value) {
@@ -4941,44 +5445,6 @@ class NetworkId {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.networkid_id(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    toString() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.networkid_id(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    addressPrefix() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.networkid_addressPrefix(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             deferred1_0 = r0;
@@ -5099,6 +5565,259 @@ class NodeDescriptor {
 }
 module.exports.NodeDescriptor = NodeDescriptor;
 
+const OptionalHeaderFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_optionalheader_free(ptr >>> 0, 1));
+
+class OptionalHeader {
+
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(OptionalHeader.prototype);
+        obj.__wbg_ptr = ptr;
+        OptionalHeaderFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
+    toJSON() {
+        return {
+            blueScore: this.blueScore,
+            blueWork: this.blueWork,
+            pruningPoint: this.pruningPoint,
+            utxoCommitment: this.utxoCommitment,
+            hashMerkleRoot: this.hashMerkleRoot,
+            parentsByLevel: this.parentsByLevel,
+            acceptedIdMerkleRoot: this.acceptedIdMerkleRoot,
+            bits: this.bits,
+            hash: this.hash,
+            nonce: this.nonce,
+            version: this.version,
+            daaScore: this.daaScore,
+            timestamp: this.timestamp,
+        };
+    }
+
+    toString() {
+        return JSON.stringify(this);
+    }
+
+    [inspect.custom]() {
+        return Object.assign(Object.create({constructor: this.constructor}), this.toJSON());
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        OptionalHeaderFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_optionalheader_free(ptr, 0);
+    }
+    /**
+     * @returns {bigint | undefined}
+     */
+    get blueScore() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_blueScore(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r2 = getDataViewMemory0().getBigInt64(retptr + 8 * 1, true);
+            return r0 === 0 ? undefined : BigInt.asUintN(64, r2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {any}
+     */
+    get blueWork() {
+        const ret = wasm.optionalheader_blueWork(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get pruningPoint() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_pruningPoint(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v1;
+            if (r0 !== 0) {
+                v1 = getStringFromWasm0(r0, r1).slice();
+                wasm.__wbindgen_export_3(r0, r1 * 1, 1);
+            }
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get utxoCommitment() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_utxoCommitment(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v1;
+            if (r0 !== 0) {
+                v1 = getStringFromWasm0(r0, r1).slice();
+                wasm.__wbindgen_export_3(r0, r1 * 1, 1);
+            }
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get hashMerkleRoot() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_hashMerkleRoot(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v1;
+            if (r0 !== 0) {
+                v1 = getStringFromWasm0(r0, r1).slice();
+                wasm.__wbindgen_export_3(r0, r1 * 1, 1);
+            }
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {CompressedParents | undefined}
+     */
+    get parentsByLevel() {
+        const ret = wasm.optionalheader_parentsByLevel(this.__wbg_ptr);
+        return ret === 0 ? undefined : CompressedParents.__wrap(ret);
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get acceptedIdMerkleRoot() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_acceptedIdMerkleRoot(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v1;
+            if (r0 !== 0) {
+                v1 = getStringFromWasm0(r0, r1).slice();
+                wasm.__wbindgen_export_3(r0, r1 * 1, 1);
+            }
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {OptionalHeader | IOptionalHeader} js_value
+     */
+    constructor(js_value) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_new(retptr, addHeapObject(js_value));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            OptionalHeaderFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {number | undefined}
+     */
+    get bits() {
+        const ret = wasm.optionalheader_bits(this.__wbg_ptr);
+        return ret === 0x100000001 ? undefined : ret;
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get hash() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_hash(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v1;
+            if (r0 !== 0) {
+                v1 = getStringFromWasm0(r0, r1).slice();
+                wasm.__wbindgen_export_3(r0, r1 * 1, 1);
+            }
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {bigint | undefined}
+     */
+    get nonce() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_nonce(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r2 = getDataViewMemory0().getBigInt64(retptr + 8 * 1, true);
+            return r0 === 0 ? undefined : BigInt.asUintN(64, r2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {number | undefined}
+     */
+    get version() {
+        const ret = wasm.optionalheader_version(this.__wbg_ptr);
+        return ret === 0xFFFFFF ? undefined : ret;
+    }
+    /**
+     * @returns {bigint | undefined}
+     */
+    get daaScore() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_daaScore(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r2 = getDataViewMemory0().getBigInt64(retptr + 8 * 1, true);
+            return r0 === 0 ? undefined : BigInt.asUintN(64, r2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {bigint | undefined}
+     */
+    get timestamp() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.optionalheader_timestamp(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r2 = getDataViewMemory0().getBigInt64(retptr + 8 * 1, true);
+            return r0 === 0 ? undefined : BigInt.asUintN(64, r2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+}
+module.exports.OptionalHeader = OptionalHeader;
+
 const PSKBFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_pskb_free(ptr >>> 0, 1));
@@ -5124,48 +5843,25 @@ class PSKB {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_pskb_free(ptr, 0);
     }
-    constructor() {
+    /**
+     * @param {string} hex_data
+     * @returns {PSKB}
+     */
+    static deserialize(hex_data) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskb_new(retptr);
+            const ptr0 = passStringToWasm0(hex_data, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.pskb_deserialize(retptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
             if (r2) {
                 throw takeObject(r1);
             }
-            this.__wbg_ptr = r0 >>> 0;
-            PSKBFinalization.register(this, this.__wbg_ptr, this);
-            return this;
+            return PSKB.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    serialize() {
-        let deferred2_0;
-        let deferred2_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskb_serialize(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-            var ptr1 = r0;
-            var len1 = r1;
-            if (r3) {
-                ptr1 = 0; len1 = 0;
-                throw takeObject(r2);
-            }
-            deferred2_0 = ptr1;
-            deferred2_1 = len1;
-            return getStringFromWasm0(ptr1, len1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
         }
     }
     /**
@@ -5198,34 +5894,6 @@ class PSKB {
         }
     }
     /**
-     * @param {string} hex_data
-     * @returns {PSKB}
-     */
-    static deserialize(hex_data) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(hex_data, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.pskb_deserialize(retptr, ptr0, len0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKB.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @returns {number}
-     */
-    get length() {
-        const ret = wasm.pskb_length(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
      * @param {PSKT} pskt
      */
     add(pskt) {
@@ -5242,12 +5910,63 @@ class PSKB {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
+    constructor() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskb_new(retptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            PSKBFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
     /**
      * @param {PSKB} other
      */
     merge(other) {
         _assertClass(other, PSKB);
         wasm.pskb_merge(this.__wbg_ptr, other.__wbg_ptr);
+    }
+    /**
+     * @returns {number}
+     */
+    get length() {
+        const ret = wasm.pskb_length(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {string}
+     */
+    serialize() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskb_serialize(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeObject(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
+        }
     }
 }
 module.exports.PSKB = PSKB;
@@ -5293,21 +6012,20 @@ class PSKT {
         wasm.__wbg_pskt_free(ptr, 0);
     }
     /**
-     * @param {PSKT | Transaction | string | undefined} payload
+     * Change role to `CONSTRUCTOR`
+     * @returns {PSKT}
      */
-    constructor(payload) {
+    toConstructor() {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_new(retptr, addHeapObject(payload));
+            wasm.pskt_toConstructor(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
             if (r2) {
                 throw takeObject(r1);
             }
-            this.__wbg_ptr = r0 >>> 0;
-            PSKTFinalization.register(this, this.__wbg_ptr, this);
-            return this;
+            return PSKT.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -5332,40 +6050,32 @@ class PSKT {
         }
     }
     /**
-     * @returns {any}
+     * @returns {Hash}
      */
-    get payload() {
-        const ret = wasm.pskt_payload(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @returns {string}
-     */
-    serialize() {
-        let deferred1_0;
-        let deferred1_1;
+    calculateId() {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_serialize(retptr, this.__wbg_ptr);
+            wasm.pskt_calculateId(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return Hash.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
     /**
-     * Change role to `CREATOR`
-     * #[wasm_bindgen(js_name = toCreator)]
+     * @param {bigint} n
+     * @param {number} input_index
      * @returns {PSKT}
      */
-    creator() {
+    setSequence(n, input_index) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_creator(retptr, this.__wbg_ptr);
+            wasm.pskt_setSequence(retptr, this.__wbg_ptr, n, input_index);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -5378,172 +6088,23 @@ class PSKT {
         }
     }
     /**
-     * Change role to `CONSTRUCTOR`
-     * @returns {PSKT}
+     * @param {any} data
+     * @returns {bigint}
      */
-    toConstructor() {
+    calculateMass(data) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_toConstructor(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            wasm.pskt_calculateMass(retptr, this.__wbg_ptr, addBorrowedObject(data));
+            var r0 = getDataViewMemory0().getBigInt64(retptr + 8 * 0, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeObject(r2);
             }
-            return PSKT.__wrap(r0);
+            return BigInt.asUintN(64, r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Change role to `UPDATER`
-     * @returns {PSKT}
-     */
-    toUpdater() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_toUpdater(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKT.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Change role to `SIGNER`
-     * @returns {PSKT}
-     */
-    toSigner() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_toSigner(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKT.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Change role to `COMBINER`
-     * @returns {PSKT}
-     */
-    toCombiner() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_toCombiner(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKT.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Change role to `FINALIZER`
-     * @returns {PSKT}
-     */
-    toFinalizer() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_toFinalizer(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKT.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Change role to `EXTRACTOR`
-     * @returns {PSKT}
-     */
-    toExtractor() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_toExtractor(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKT.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {bigint} lock_time
-     * @returns {PSKT}
-     */
-    fallbackLockTime(lock_time) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_fallbackLockTime(retptr, this.__wbg_ptr, lock_time);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKT.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @returns {PSKT}
-     */
-    inputsModifiable() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_inputsModifiable(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKT.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @returns {PSKT}
-     */
-    outputsModifiable() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_outputsModifiable(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PSKT.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
         }
     }
     /**
@@ -5563,6 +6124,13 @@ class PSKT {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * @returns {any}
+     */
+    get payload() {
+        const ret = wasm.pskt_payload(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * @returns {PSKT}
@@ -5602,6 +6170,81 @@ class PSKT {
             wasm.__wbindgen_add_to_stack_pointer(16);
             heap[stack_pointer++] = undefined;
             heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @returns {PSKT}
+     */
+    inputsModifiable() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskt_inputsModifiable(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PSKT.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {bigint} lock_time
+     * @returns {PSKT}
+     */
+    fallbackLockTime(lock_time) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskt_fallbackLockTime(retptr, this.__wbg_ptr, lock_time);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PSKT.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {PSKT}
+     */
+    outputsModifiable() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskt_outputsModifiable(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PSKT.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {PSKT | Transaction | string | undefined} payload
+     */
+    constructor(payload) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskt_new(retptr, addHeapObject(payload));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            PSKTFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -5645,14 +6288,13 @@ class PSKT {
         }
     }
     /**
-     * @param {bigint} n
-     * @param {number} input_index
+     * Change role to `SIGNER`
      * @returns {PSKT}
      */
-    setSequence(n, input_index) {
+    toSigner() {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_setSequence(retptr, this.__wbg_ptr, n, input_index);
+            wasm.pskt_toSigner(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -5665,41 +6307,118 @@ class PSKT {
         }
     }
     /**
-     * @returns {Hash}
+     * Change role to `CREATOR`
+     * #[wasm_bindgen(js_name = toCreator)]
+     * @returns {PSKT}
      */
-    calculateId() {
+    creator() {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_calculateId(retptr, this.__wbg_ptr);
+            wasm.pskt_creator(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
             if (r2) {
                 throw takeObject(r1);
             }
-            return Hash.__wrap(r0);
+            return PSKT.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
-     * @param {any} data
-     * @returns {bigint}
+     * Change role to `UPDATER`
+     * @returns {PSKT}
      */
-    calculateMass(data) {
+    toUpdater() {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pskt_calculateMass(retptr, this.__wbg_ptr, addBorrowedObject(data));
-            var r0 = getDataViewMemory0().getBigInt64(retptr + 8 * 0, true);
+            wasm.pskt_toUpdater(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-            if (r3) {
-                throw takeObject(r2);
+            if (r2) {
+                throw takeObject(r1);
             }
-            return BigInt.asUintN(64, r0);
+            return PSKT.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * Change role to `COMBINER`
+     * @returns {PSKT}
+     */
+    toCombiner() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskt_toCombiner(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PSKT.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Change role to `EXTRACTOR`
+     * @returns {PSKT}
+     */
+    toExtractor() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskt_toExtractor(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PSKT.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Change role to `FINALIZER`
+     * @returns {PSKT}
+     */
+    toFinalizer() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskt_toFinalizer(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PSKT.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    serialize() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pskt_serialize(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
 }
@@ -5710,16 +6429,25 @@ const PaymentOutputFinalization = (typeof FinalizationRegistry === 'undefined')
     : new FinalizationRegistry(ptr => wasm.__wbg_paymentoutput_free(ptr >>> 0, 1));
 /**
  * A Rust data structure representing a single payment
- * output containing a destination address and amount.
+ * output containing a destination address, amount and covenant.
  *
  * @category Wallet SDK
  */
 class PaymentOutput {
 
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(PaymentOutput.prototype);
+        obj.__wbg_ptr = ptr;
+        PaymentOutputFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
     toJSON() {
         return {
             address: this.address,
             amount: this.amount,
+            covenant: this.covenant,
         };
     }
 
@@ -5771,6 +6499,40 @@ class PaymentOutput {
         wasm.__wbg_set_paymentoutput_amount(this.__wbg_ptr, arg0);
     }
     /**
+     * @returns {CovenantBinding | undefined}
+     */
+    get covenant() {
+        const ret = wasm.__wbg_get_paymentoutput_covenant(this.__wbg_ptr);
+        return ret === 0 ? undefined : CovenantBinding.__wrap(ret);
+    }
+    /**
+     * @param {CovenantBinding | null} [arg0]
+     */
+    set covenant(arg0) {
+        let ptr0 = 0;
+        if (!isLikeNone(arg0)) {
+            _assertClass(arg0, CovenantBinding);
+            ptr0 = arg0.__destroy_into_raw();
+        }
+        wasm.__wbg_set_paymentoutput_covenant(this.__wbg_ptr, ptr0);
+    }
+    /**
+     * Factory method for covenant variant
+     * @param {Address} address
+     * @param {bigint} amount
+     * @param {CovenantBinding} covenant
+     * @returns {PaymentOutput}
+     */
+    static withCovenant(address, amount, covenant) {
+        _assertClass(address, Address);
+        var ptr0 = address.__destroy_into_raw();
+        _assertClass(covenant, CovenantBinding);
+        var ptr1 = covenant.__destroy_into_raw();
+        const ret = wasm.paymentoutput_withCovenant(ptr0, amount, ptr1);
+        return PaymentOutput.__wrap(ret);
+    }
+    /**
+     * Main constructor (no covenant)
      * @param {Address} address
      * @param {bigint} amount
      */
@@ -5845,16 +6607,16 @@ class PendingTransaction {
 
     toJSON() {
         return {
-            id: this.id,
-            paymentAmount: this.paymentAmount,
+            transaction: this.transaction,
             changeAmount: this.changeAmount,
-            feeAmount: this.feeAmount,
-            mass: this.mass,
+            paymentAmount: this.paymentAmount,
             minimumSignatures: this.minimumSignatures,
             aggregateInputAmount: this.aggregateInputAmount,
             aggregateOutputAmount: this.aggregateOutputAmount,
+            id: this.id,
+            feeAmount: this.feeAmount,
             type: this.type,
-            transaction: this.transaction,
+            mass: this.mass,
         };
     }
 
@@ -5878,142 +6640,27 @@ class PendingTransaction {
         wasm.__wbg_pendingtransaction_free(ptr, 0);
     }
     /**
-     * Transaction Id
-     * @returns {string}
+     * Submit transaction to the supplied [`RpcClient`]
+     * **IMPORTANT:** This method will remove UTXOs from the associated
+     * {@link UtxoContext} if one was used to create the transaction
+     * and will return UTXOs back to {@link UtxoContext} in case of
+     * a failed submission.
+     *
+     * # Important
+     *
+     * Make sure to consume the returned `txid` value. Always invoke this method
+     * as follows `let txid = await pendingTransaction.submit(rpc);`. If you do not
+     * consume the returned value and the rpc object is temporary, the GC will
+     * collect the `rpc` object passed to submit() potentially causing a panic.
+     *
+     * @see {@link RpcClient.submitTransaction}
+     * @param {RpcClient} wasm_rpc_client
+     * @returns {Promise<string>}
      */
-    get id() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pendingtransaction_id(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * Total amount transferred to the destination (aggregate output - change).
-     * @returns {any}
-     */
-    get paymentAmount() {
-        const ret = wasm.pendingtransaction_paymentAmount(this.__wbg_ptr);
+    submit(wasm_rpc_client) {
+        _assertClass(wasm_rpc_client, RpcClient);
+        const ret = wasm.pendingtransaction_submit(this.__wbg_ptr, wasm_rpc_client.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * Change amount (if any).
-     * @returns {bigint}
-     */
-    get changeAmount() {
-        const ret = wasm.pendingtransaction_changeAmount(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Total transaction fees (network fees + priority fees).
-     * @returns {bigint}
-     */
-    get feeAmount() {
-        const ret = wasm.pendingtransaction_feeAmount(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Calculated transaction mass.
-     * @returns {bigint}
-     */
-    get mass() {
-        const ret = wasm.pendingtransaction_mass(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Minimum number of signatures required by the transaction.
-     * (as specified during the transaction creation).
-     * @returns {number}
-     */
-    get minimumSignatures() {
-        const ret = wasm.pendingtransaction_minimumSignatures(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * Total aggregate input amount.
-     * @returns {bigint}
-     */
-    get aggregateInputAmount() {
-        const ret = wasm.pendingtransaction_aggregateInputAmount(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Total aggregate output amount.
-     * @returns {bigint}
-     */
-    get aggregateOutputAmount() {
-        const ret = wasm.pendingtransaction_aggregateOutputAmount(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Transaction type ("batch" or "final").
-     * @returns {string}
-     */
-    get type() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pendingtransaction_type(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * List of unique addresses used by transaction inputs.
-     * This method can be used to determine addresses used by transaction inputs
-     * in order to select private keys needed for transaction signing.
-     * @returns {Array<any>}
-     */
-    addresses() {
-        const ret = wasm.pendingtransaction_addresses(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Provides a list of UTXO entries used by the transaction.
-     * @returns {Array<any>}
-     */
-    getUtxoEntries() {
-        const ret = wasm.pendingtransaction_getUtxoEntries(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Creates and returns a signature for the input at the specified index.
-     * @param {number} input_index
-     * @param {PrivateKey} private_key
-     * @param {SighashType | null} [sighash_type]
-     * @returns {HexString}
-     */
-    createInputSignature(input_index, private_key, sighash_type) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            _assertClass(private_key, PrivateKey);
-            wasm.pendingtransaction_createInputSignature(retptr, this.__wbg_ptr, input_index, private_key.__wbg_ptr, isLikeNone(sighash_type) ? 6 : sighash_type);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
     }
     /**
      * Sets a signature to the input at the specified index.
@@ -6055,48 +6702,6 @@ class PendingTransaction {
         }
     }
     /**
-     * Signs transaction with supplied [`Array`] or [`PrivateKey`] or an array of
-     * raw private key bytes (encoded as `Uint8Array` or as hex strings)
-     * @param {(PrivateKey | HexString | Uint8Array)[]} js_value
-     * @param {boolean | null} [check_fully_signed]
-     */
-    sign(js_value, check_fully_signed) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pendingtransaction_sign(retptr, this.__wbg_ptr, addHeapObject(js_value), isLikeNone(check_fully_signed) ? 0xFFFFFF : check_fully_signed ? 1 : 0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            if (r1) {
-                throw takeObject(r0);
-            }
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Submit transaction to the supplied [`RpcClient`]
-     * **IMPORTANT:** This method will remove UTXOs from the associated
-     * {@link UtxoContext} if one was used to create the transaction
-     * and will return UTXOs back to {@link UtxoContext} in case of
-     * a failed submission.
-     *
-     * # Important
-     *
-     * Make sure to consume the returned `txid` value. Always invoke this method
-     * as follows `let txid = await pendingTransaction.submit(rpc);`. If you do not
-     * consume the returned value and the rpc object is temporary, the GC will
-     * collect the `rpc` object passed to submit() potentially causing a panic.
-     *
-     * @see {@link RpcClient.submitTransaction}
-     * @param {RpcClient} wasm_rpc_client
-     * @returns {Promise<string>}
-     */
-    submit(wasm_rpc_client) {
-        _assertClass(wasm_rpc_client, RpcClient);
-        const ret = wasm.pendingtransaction_submit(this.__wbg_ptr, wasm_rpc_client.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
      * Returns encapsulated network [`Transaction`]
      * @returns {Transaction}
      */
@@ -6116,26 +6721,28 @@ class PendingTransaction {
         }
     }
     /**
-     * Serializes the transaction to a pure JavaScript Object.
-     * The schema of the JavaScript object is defined by {@link ISerializableTransaction}.
-     * @see {@link ISerializableTransaction}
-     * @see {@link Transaction}, {@link ISerializableTransaction}
-     * @returns {ITransaction | Transaction}
+     * Change amount (if any).
+     * @returns {bigint}
      */
-    serializeToObject() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pendingtransaction_serializeToObject(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
+    get changeAmount() {
+        const ret = wasm.pendingtransaction_changeAmount(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Total amount transferred to the destination (aggregate output - change).
+     * @returns {any}
+     */
+    get paymentAmount() {
+        const ret = wasm.pendingtransaction_paymentAmount(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Provides a list of UTXO entries used by the transaction.
+     * @returns {Array<any>}
+     */
+    getUtxoEntries() {
+        const ret = wasm.pendingtransaction_getUtxoEntries(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * Serializes the transaction to a JSON string.
@@ -6169,6 +6776,76 @@ class PendingTransaction {
         }
     }
     /**
+     * Minimum number of signatures required by the transaction.
+     * (as specified during the transaction creation).
+     * @returns {number}
+     */
+    get minimumSignatures() {
+        const ret = wasm.pendingtransaction_minimumSignatures(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Serializes the transaction to a pure JavaScript Object.
+     * The schema of the JavaScript object is defined by {@link ISerializableTransaction}.
+     * @see {@link ISerializableTransaction}
+     * @see {@link Transaction}, {@link ISerializableTransaction}
+     * @returns {ITransaction | Transaction}
+     */
+    serializeToObject() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pendingtransaction_serializeToObject(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Total aggregate input amount.
+     * @returns {bigint}
+     */
+    get aggregateInputAmount() {
+        const ret = wasm.pendingtransaction_aggregateInputAmount(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Total aggregate output amount.
+     * @returns {bigint}
+     */
+    get aggregateOutputAmount() {
+        const ret = wasm.pendingtransaction_aggregateOutputAmount(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Creates and returns a signature for the input at the specified index.
+     * @param {number} input_index
+     * @param {PrivateKey} private_key
+     * @param {SighashType | null} [sighash_type]
+     * @returns {HexString}
+     */
+    createInputSignature(input_index, private_key, sighash_type) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            _assertClass(private_key, PrivateKey);
+            wasm.pendingtransaction_createInputSignature(retptr, this.__wbg_ptr, input_index, private_key.__wbg_ptr, isLikeNone(sighash_type) ? 6 : sighash_type);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Serializes the transaction to a "Safe" JSON schema where it converts all `bigint` values to `string` to avoid potential client-side precision loss.
      * Once serialized, the transaction can be deserialized using {@link Transaction.deserializeFromSafeJSON}.
      * @see {@link Transaction}, {@link ISerializableTransaction}
@@ -6198,6 +6875,91 @@ class PendingTransaction {
             wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
         }
     }
+    /**
+     * Transaction Id
+     * @returns {string}
+     */
+    get id() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pendingtransaction_id(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Total transaction fees (network fees + priority fees).
+     * @returns {bigint}
+     */
+    get feeAmount() {
+        const ret = wasm.pendingtransaction_feeAmount(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Transaction type ("batch" or "final").
+     * @returns {string}
+     */
+    get type() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pendingtransaction_type(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Calculated transaction mass.
+     * @returns {bigint}
+     */
+    get mass() {
+        const ret = wasm.pendingtransaction_mass(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Signs transaction with supplied [`Array`] or [`PrivateKey`] or an array of
+     * raw private key bytes (encoded as `Uint8Array` or as hex strings)
+     * @param {(PrivateKey | HexString | Uint8Array)[]} js_value
+     * @param {boolean | null} [check_fully_signed]
+     */
+    sign(js_value, check_fully_signed) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pendingtransaction_sign(retptr, this.__wbg_ptr, addHeapObject(js_value), isLikeNone(check_fully_signed) ? 0xFFFFFF : check_fully_signed ? 1 : 0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * List of unique addresses used by transaction inputs.
+     * This method can be used to determine addresses used by transaction inputs
+     * in order to select private keys needed for transaction signing.
+     * @returns {Array<any>}
+     */
+    addresses() {
+        const ret = wasm.pendingtransaction_addresses(this.__wbg_ptr);
+        return takeObject(ret);
+    }
 }
 module.exports.PendingTransaction = PendingTransaction;
 
@@ -6219,6 +6981,14 @@ class PipeOptions {
         wasm.__wbg_pipeoptions_free(ptr, 0);
     }
     /**
+     * @returns {boolean | undefined}
+     */
+    get end() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.pipeoptions_end(ptr);
+        return ret === 0xFFFFFF ? undefined : ret !== 0;
+    }
+    /**
      * @param {boolean | null} [end]
      */
     constructor(end) {
@@ -6226,14 +6996,6 @@ class PipeOptions {
         this.__wbg_ptr = ret >>> 0;
         PipeOptionsFinalization.register(this, this.__wbg_ptr, this);
         return this;
-    }
-    /**
-     * @returns {boolean | undefined}
-     */
-    get end() {
-        const ptr = this.__destroy_into_raw();
-        const ret = wasm.pipeoptions_end(ptr);
-        return ret === 0xFFFFFF ? undefined : ret !== 0;
     }
     /**
      * @param {boolean | null} [value]
@@ -6264,8 +7026,8 @@ class PoW {
 
     toJSON() {
         return {
-            target: this.target,
             prePoWHash: this.prePoWHash,
+            target: this.target,
         };
     }
 
@@ -6287,47 +7049,6 @@ class PoW {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_pow_free(ptr, 0);
-    }
-    /**
-     * @param {Header | IHeader | IRawHeader} header
-     * @param {bigint | null} [timestamp]
-     */
-    constructor(header, timestamp) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pow_new(retptr, addBorrowedObject(header), !isLikeNone(timestamp), isLikeNone(timestamp) ? BigInt(0) : timestamp);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            PoWFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * The target based on the provided bits.
-     * @returns {bigint}
-     */
-    get target() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.pow_target(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
     }
     /**
      * Checks if the computed target meets or exceeds the difficulty specified in the template.
@@ -6368,6 +7089,47 @@ class PoW {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @param {Header | IHeader | IRawHeader} header
+     * @param {bigint | null} [timestamp]
+     */
+    constructor(header, timestamp) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pow_new(retptr, addBorrowedObject(header), !isLikeNone(timestamp), isLikeNone(timestamp) ? BigInt(0) : timestamp);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            PoWFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * The target based on the provided bits.
+     * @returns {bigint}
+     */
+    get target() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pow_target(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -6449,23 +7211,27 @@ class PrivateKey {
         }
     }
     /**
-     * Returns the [`PrivateKey`] key encoded as a hex string.
-     * @returns {string}
+     * Get the [`Address`] of the PublicKey generated from this PrivateKey.
+     * Receives a [`NetworkType`](kaspa_consensus_core::network::NetworkType)
+     * to determine the prefix of the address.
+     * JavaScript: `let address = privateKey.toAddress(NetworkType.MAINNET);`.
+     * @param {NetworkType | NetworkId | string} network
+     * @returns {Address}
      */
-    toString() {
-        let deferred1_0;
-        let deferred1_1;
+    toAddress(network) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.privatekey_toString(retptr, this.__wbg_ptr);
+            wasm.privatekey_toAddress(retptr, this.__wbg_ptr, addBorrowedObject(network));
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return Address.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+            heap[stack_pointer++] = undefined;
         }
     }
     /**
@@ -6506,30 +7272,6 @@ class PrivateKey {
         }
     }
     /**
-     * Get the [`Address`] of the PublicKey generated from this PrivateKey.
-     * Receives a [`NetworkType`](kaspa_consensus_core::network::NetworkType)
-     * to determine the prefix of the address.
-     * JavaScript: `let address = privateKey.toAddress(NetworkType.MAINNET);`.
-     * @param {NetworkType | NetworkId | string} network
-     * @returns {Address}
-     */
-    toAddress(network) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.privatekey_toAddress(retptr, this.__wbg_ptr, addBorrowedObject(network));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return Address.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
      * Get `ECDSA` [`Address`] of the PublicKey generated from this PrivateKey.
      * Receives a [`NetworkType`](kaspa_consensus_core::network::NetworkType)
      * to determine the prefix of the address.
@@ -6551,6 +7293,26 @@ class PrivateKey {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * Returns the [`PrivateKey`] key encoded as a hex string.
+     * @returns {string}
+     */
+    toString() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.privatekey_toString(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
 }
@@ -6585,6 +7347,44 @@ class PrivateKeyGenerator {
         wasm.__wbg_privatekeygenerator_free(ptr, 0);
     }
     /**
+     * @param {number} index
+     * @returns {PrivateKey}
+     */
+    changeKey(index) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.privatekeygenerator_changeKey(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PrivateKey.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {number} index
+     * @returns {PrivateKey}
+     */
+    receiveKey(index) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.privatekeygenerator_receiveKey(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PrivateKey.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * @param {XPrv | string} xprv
      * @param {boolean} is_multisig
      * @param {bigint} account_index
@@ -6608,44 +7408,6 @@ class PrivateKeyGenerator {
             heap[stack_pointer++] = undefined;
         }
     }
-    /**
-     * @param {number} index
-     * @returns {PrivateKey}
-     */
-    receiveKey(index) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.privatekeygenerator_receiveKey(retptr, this.__wbg_ptr, index);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PrivateKey.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {number} index
-     * @returns {PrivateKey}
-     */
-    changeKey(index) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.privatekeygenerator_changeKey(retptr, this.__wbg_ptr, index);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PrivateKey.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
 }
 module.exports.PrivateKeyGenerator = PrivateKeyGenerator;
 
@@ -6667,15 +7429,6 @@ class ProcessSendOptions {
         wasm.__wbg_processsendoptions_free(ptr, 0);
     }
     /**
-     * @param {boolean | null} [swallow_errors]
-     */
-    constructor(swallow_errors) {
-        const ret = wasm.processsendoptions_new(isLikeNone(swallow_errors) ? 0xFFFFFF : swallow_errors ? 1 : 0);
-        this.__wbg_ptr = ret >>> 0;
-        ProcessSendOptionsFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-    /**
      * @returns {boolean | undefined}
      */
     get swallow_errors() {
@@ -6687,6 +7440,15 @@ class ProcessSendOptions {
      */
     set swallow_errors(value) {
         wasm.processsendoptions_set_swallow_errors(this.__wbg_ptr, isLikeNone(value) ? 0xFFFFFF : value ? 1 : 0);
+    }
+    /**
+     * @param {boolean | null} [swallow_errors]
+     */
+    constructor(swallow_errors) {
+        const ret = wasm.processsendoptions_new(isLikeNone(swallow_errors) ? 0xFFFFFF : swallow_errors ? 1 : 0);
+        this.__wbg_ptr = ret >>> 0;
+        ProcessSendOptionsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
     }
 }
 module.exports.ProcessSendOptions = ProcessSendOptions;
@@ -6709,6 +7471,13 @@ class PrvKeyDataInfo {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_prvkeydatainfo_free(ptr, 0);
+    }
+    /**
+     * @returns {any}
+     */
+    get isEncrypted() {
+        const ret = wasm.prvkeydatainfo_isEncrypted(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * @returns {string}
@@ -6734,13 +7503,6 @@ class PrvKeyDataInfo {
      */
     get name() {
         const ret = wasm.prvkeydatainfo_name(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @returns {any}
-     */
-    get isEncrypted() {
-        const ret = wasm.prvkeydatainfo_isEncrypted(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
@@ -6794,46 +7556,13 @@ class PublicKey {
         wasm.__wbg_publickey_free(ptr, 0);
     }
     /**
-     * Create a new [`PublicKey`] from a hex-encoded string.
-     * @param {string} key
+     * Compute a 4-byte key fingerprint for this public key as a hex string.
+     * Default implementation uses `RIPEMD160(SHA256(public_key))`.
+     * @returns {HexString | undefined}
      */
-    constructor(key) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.publickey_try_new(retptr, ptr0, len0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            PublicKeyFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    toString() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickey_toString(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
+    fingerprint() {
+        const ret = wasm.publickey_fingerprint(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * Get the [`Address`] of this PublicKey.
@@ -6856,6 +7585,25 @@ class PublicKey {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    toString() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickey_toString(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -6889,13 +7637,27 @@ class PublicKey {
         return XOnlyPublicKey.__wrap(ret);
     }
     /**
-     * Compute a 4-byte key fingerprint for this public key as a hex string.
-     * Default implementation uses `RIPEMD160(SHA256(public_key))`.
-     * @returns {HexString | undefined}
+     * Create a new [`PublicKey`] from a hex-encoded string.
+     * @param {string} key
      */
-    fingerprint() {
-        const ret = wasm.publickey_fingerprint(this.__wbg_ptr);
-        return takeObject(ret);
+    constructor(key) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.publickey_try_new(retptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            PublicKeyFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
     }
 }
 module.exports.PublicKey = PublicKey;
@@ -6935,59 +7697,57 @@ class PublicKeyGenerator {
         wasm.__wbg_publickeygenerator_free(ptr, 0);
     }
     /**
-     * @param {XPub | string} kpub
-     * @param {number | null} [cosigner_index]
-     * @returns {PublicKeyGenerator}
+     * Generate a single Change Public Key derivation at a given index.
+     * @param {number} index
+     * @returns {PublicKey}
      */
-    static fromXPub(kpub, cosigner_index) {
+    changePubkey(index) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_fromXPub(retptr, addBorrowedObject(kpub), isLikeNone(cosigner_index) ? 0x100000001 : (cosigner_index) >>> 0);
+            wasm.publickeygenerator_changePubkey(retptr, this.__wbg_ptr, index);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
             if (r2) {
                 throw takeObject(r1);
             }
-            return PublicKeyGenerator.__wrap(r0);
+            return PublicKey.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
         }
     }
     /**
-     * @param {XPrv | string} xprv
-     * @param {boolean} is_multisig
-     * @param {bigint} account_index
-     * @param {number | null} [cosigner_index]
-     * @returns {PublicKeyGenerator}
+     * Generate a single Change Address derivation at a given index.
+     * @param {NetworkType | NetworkId | string} networkType
+     * @param {number} index
+     * @returns {Address}
      */
-    static fromMasterXPrv(xprv, is_multisig, account_index, cosigner_index) {
+    changeAddress(networkType, index) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_fromMasterXPrv(retptr, addBorrowedObject(xprv), is_multisig, account_index, isLikeNone(cosigner_index) ? 0x100000001 : (cosigner_index) >>> 0);
+            wasm.publickeygenerator_changeAddress(retptr, this.__wbg_ptr, addBorrowedObject(networkType), index);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
             if (r2) {
                 throw takeObject(r1);
             }
-            return PublicKeyGenerator.__wrap(r0);
+            return Address.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             heap[stack_pointer++] = undefined;
         }
     }
     /**
-     * Generate Receive Public Key derivations for a given range.
+     * Generate Change Public Key derivations for a given range.
      * @param {number} start
      * @param {number} end
      * @returns {(PublicKey | string)[]}
      */
-    receivePubkeys(start, end) {
+    changePubkeys(start, end) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_receivePubkeys(retptr, this.__wbg_ptr, start, end);
+            wasm.publickeygenerator_changePubkeys(retptr, this.__wbg_ptr, start, end);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -7020,15 +7780,37 @@ class PublicKeyGenerator {
         }
     }
     /**
-     * Generate a range of Receive Public Key derivations and return them as strings.
-     * @param {number} start
-     * @param {number} end
-     * @returns {Array<string>}
+     * Generate a single Receive Address derivation at a given index.
+     * @param {NetworkType | NetworkId | string} networkType
+     * @param {number} index
+     * @returns {Address}
      */
-    receivePubkeysAsStrings(start, end) {
+    receiveAddress(networkType, index) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_receivePubkeysAsStrings(retptr, this.__wbg_ptr, start, end);
+            wasm.publickeygenerator_receiveAddress(retptr, this.__wbg_ptr, addBorrowedObject(networkType), index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return Address.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * Generate Receive Public Key derivations for a given range.
+     * @param {number} start
+     * @param {number} end
+     * @returns {(PublicKey | string)[]}
+     */
+    receivePubkeys(start, end) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_receivePubkeys(retptr, this.__wbg_ptr, start, end);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -7041,32 +7823,49 @@ class PublicKeyGenerator {
         }
     }
     /**
-     * Generate a single Receive Public Key derivation at a given index and return it as a string.
-     * @param {number} index
-     * @returns {string}
+     * Generate Change Address derivations for a given range.
+     * @param {NetworkType | NetworkId | string} networkType
+     * @param {number} start
+     * @param {number} end
+     * @returns {Address[]}
      */
-    receivePubkeyAsString(index) {
-        let deferred2_0;
-        let deferred2_1;
+    changeAddresses(networkType, start, end) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_receivePubkeyAsString(retptr, this.__wbg_ptr, index);
+            wasm.publickeygenerator_changeAddresses(retptr, this.__wbg_ptr, addBorrowedObject(networkType), start, end);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-            var ptr1 = r0;
-            var len1 = r1;
-            if (r3) {
-                ptr1 = 0; len1 = 0;
-                throw takeObject(r2);
+            if (r2) {
+                throw takeObject(r1);
             }
-            deferred2_0 = ptr1;
-            deferred2_1 = len1;
-            return getStringFromWasm0(ptr1, len1);
+            return takeObject(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {XPrv | string} xprv
+     * @param {boolean} is_multisig
+     * @param {bigint} account_index
+     * @param {number | null} [cosigner_index]
+     * @returns {PublicKeyGenerator}
+     */
+    static fromMasterXPrv(xprv, is_multisig, account_index, cosigner_index) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_fromMasterXPrv(retptr, addBorrowedObject(xprv), is_multisig, account_index, isLikeNone(cosigner_index) ? 0x100000001 : (cosigner_index) >>> 0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PublicKeyGenerator.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
         }
     }
     /**
@@ -7090,144 +7889,6 @@ class PublicKeyGenerator {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * Generate a single Receive Address derivation at a given index.
-     * @param {NetworkType | NetworkId | string} networkType
-     * @param {number} index
-     * @returns {Address}
-     */
-    receiveAddress(networkType, index) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_receiveAddress(retptr, this.__wbg_ptr, addBorrowedObject(networkType), index);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return Address.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * Generate a range of Receive Address derivations and return them as strings.
-     * @param {NetworkType | NetworkId | string} networkType
-     * @param {number} start
-     * @param {number} end
-     * @returns {Array<string>}
-     */
-    receiveAddressAsStrings(networkType, start, end) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_receiveAddressAsStrings(retptr, this.__wbg_ptr, addBorrowedObject(networkType), start, end);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * Generate a single Receive Address derivation at a given index and return it as a string.
-     * @param {NetworkType | NetworkId | string} networkType
-     * @param {number} index
-     * @returns {string}
-     */
-    receiveAddressAsString(networkType, index) {
-        let deferred2_0;
-        let deferred2_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_receiveAddressAsString(retptr, this.__wbg_ptr, addBorrowedObject(networkType), index);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-            var ptr1 = r0;
-            var len1 = r1;
-            if (r3) {
-                ptr1 = 0; len1 = 0;
-                throw takeObject(r2);
-            }
-            deferred2_0 = ptr1;
-            deferred2_1 = len1;
-            return getStringFromWasm0(ptr1, len1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
-        }
-    }
-    /**
-     * Generate Change Public Key derivations for a given range.
-     * @param {number} start
-     * @param {number} end
-     * @returns {(PublicKey | string)[]}
-     */
-    changePubkeys(start, end) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_changePubkeys(retptr, this.__wbg_ptr, start, end);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Generate a single Change Public Key derivation at a given index.
-     * @param {number} index
-     * @returns {PublicKey}
-     */
-    changePubkey(index) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_changePubkey(retptr, this.__wbg_ptr, index);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return PublicKey.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Generate a range of Change Public Key derivations and return them as strings.
-     * @param {number} start
-     * @param {number} end
-     * @returns {Array<string>}
-     */
-    changePubkeysAsStrings(start, end) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_changePubkeysAsStrings(retptr, this.__wbg_ptr, start, end);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -7257,74 +7918,6 @@ class PublicKeyGenerator {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
-        }
-    }
-    /**
-     * Generate Change Address derivations for a given range.
-     * @param {NetworkType | NetworkId | string} networkType
-     * @param {number} start
-     * @param {number} end
-     * @returns {Address[]}
-     */
-    changeAddresses(networkType, start, end) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_changeAddresses(retptr, this.__wbg_ptr, addBorrowedObject(networkType), start, end);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * Generate a single Change Address derivation at a given index.
-     * @param {NetworkType | NetworkId | string} networkType
-     * @param {number} index
-     * @returns {Address}
-     */
-    changeAddress(networkType, index) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_changeAddress(retptr, this.__wbg_ptr, addBorrowedObject(networkType), index);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return Address.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * Generate a range of Change Address derivations and return them as strings.
-     * @param {NetworkType | NetworkId | string} networkType
-     * @param {number} start
-     * @param {number} end
-     * @returns {Array<string>}
-     */
-    changeAddressAsStrings(networkType, start, end) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.publickeygenerator_changeAddressAsStrings(retptr, this.__wbg_ptr, addBorrowedObject(networkType), start, end);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
         }
     }
     /**
@@ -7359,6 +7952,175 @@ class PublicKeyGenerator {
         }
     }
     /**
+     * Generate a single Receive Public Key derivation at a given index and return it as a string.
+     * @param {number} index
+     * @returns {string}
+     */
+    receivePubkeyAsString(index) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_receivePubkeyAsString(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeObject(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Generate a range of Change Public Key derivations and return them as strings.
+     * @param {number} start
+     * @param {number} end
+     * @returns {Array<string>}
+     */
+    changePubkeysAsStrings(start, end) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_changePubkeysAsStrings(retptr, this.__wbg_ptr, start, end);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Generate a single Receive Address derivation at a given index and return it as a string.
+     * @param {NetworkType | NetworkId | string} networkType
+     * @param {number} index
+     * @returns {string}
+     */
+    receiveAddressAsString(networkType, index) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_receiveAddressAsString(retptr, this.__wbg_ptr, addBorrowedObject(networkType), index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeObject(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Generate a range of Receive Public Key derivations and return them as strings.
+     * @param {number} start
+     * @param {number} end
+     * @returns {Array<string>}
+     */
+    receivePubkeysAsStrings(start, end) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_receivePubkeysAsStrings(retptr, this.__wbg_ptr, start, end);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Generate a range of Change Address derivations and return them as strings.
+     * @param {NetworkType | NetworkId | string} networkType
+     * @param {number} start
+     * @param {number} end
+     * @returns {Array<string>}
+     */
+    changeAddressAsStrings(networkType, start, end) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_changeAddressAsStrings(retptr, this.__wbg_ptr, addBorrowedObject(networkType), start, end);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * Generate a range of Receive Address derivations and return them as strings.
+     * @param {NetworkType | NetworkId | string} networkType
+     * @param {number} start
+     * @param {number} end
+     * @returns {Array<string>}
+     */
+    receiveAddressAsStrings(networkType, start, end) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_receiveAddressAsStrings(retptr, this.__wbg_ptr, addBorrowedObject(networkType), start, end);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {XPub | string} kpub
+     * @param {number | null} [cosigner_index]
+     * @returns {PublicKeyGenerator}
+     */
+    static fromXPub(kpub, cosigner_index) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.publickeygenerator_fromXPub(retptr, addBorrowedObject(kpub), isLikeNone(cosigner_index) ? 0x100000001 : (cosigner_index) >>> 0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return PublicKeyGenerator.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
      * @returns {string}
      */
     toString() {
@@ -7388,6 +8150,82 @@ class PublicKeyGenerator {
 }
 module.exports.PublicKeyGenerator = PublicKeyGenerator;
 
+const R0SuccinctWitnessPartsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_r0succinctwitnessparts_free(ptr >>> 0, 1));
+/**
+ * The receipt-derived succinct witness items, hex-encoded, in the order the
+ * verifier consumes them (the journal is caller-owned and excluded).
+ */
+class R0SuccinctWitnessParts {
+
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(R0SuccinctWitnessParts.prototype);
+        obj.__wbg_ptr = ptr;
+        R0SuccinctWitnessPartsFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
+    toJSON() {
+        return {
+            controlIndex: this.controlIndex,
+            controlDigests: this.controlDigests,
+            seal: this.seal,
+            claim: this.claim,
+        };
+    }
+
+    toString() {
+        return JSON.stringify(this);
+    }
+
+    [inspect.custom]() {
+        return Object.assign(Object.create({constructor: this.constructor}), this.toJSON());
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        R0SuccinctWitnessPartsFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_r0succinctwitnessparts_free(ptr, 0);
+    }
+    /**
+     * @returns {HexString}
+     */
+    get controlIndex() {
+        const ret = wasm.r0succinctwitnessparts_controlIndex(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {HexString}
+     */
+    get controlDigests() {
+        const ret = wasm.r0succinctwitnessparts_controlDigests(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {HexString}
+     */
+    get seal() {
+        const ret = wasm.r0succinctwitnessparts_seal(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {HexString}
+     */
+    get claim() {
+        const ret = wasm.r0succinctwitnessparts_claim(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+}
+module.exports.R0SuccinctWitnessParts = R0SuccinctWitnessParts;
+
 const ReadStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_readstream_free(ptr >>> 0, 1));
@@ -7404,30 +8242,6 @@ class ReadStream {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_readstream_free(ptr, 0);
-    }
-    /**
-     * @param {Function} listener
-     * @returns {any}
-     */
-    add_listener_with_open(listener) {
-        try {
-            const ret = wasm.readstream_add_listener_with_open(this.__wbg_ptr, addBorrowedObject(listener));
-            return takeObject(ret);
-        } finally {
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * @param {Function} listener
-     * @returns {any}
-     */
-    add_listener_with_close(listener) {
-        try {
-            const ret = wasm.readstream_add_listener_with_close(this.__wbg_ptr, addBorrowedObject(listener));
-            return takeObject(ret);
-        } finally {
-            heap[stack_pointer++] = undefined;
-        }
     }
     /**
      * @param {Function} listener
@@ -7472,6 +8286,30 @@ class ReadStream {
     once_with_close(listener) {
         try {
             const ret = wasm.readstream_once_with_close(this.__wbg_ptr, addBorrowedObject(listener));
+            return takeObject(ret);
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {Function} listener
+     * @returns {any}
+     */
+    add_listener_with_open(listener) {
+        try {
+            const ret = wasm.readstream_add_listener_with_open(this.__wbg_ptr, addBorrowedObject(listener));
+            return takeObject(ret);
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {Function} listener
+     * @returns {any}
+     */
+    add_listener_with_close(listener) {
+        try {
+            const ret = wasm.readstream_add_listener_with_close(this.__wbg_ptr, addBorrowedObject(listener));
             return takeObject(ret);
         } finally {
             heap[stack_pointer++] = undefined;
@@ -7595,22 +8433,14 @@ class Resolver {
         wasm.__wbg_resolver_free(ptr, 0);
     }
     /**
-     * List of public Kaspa Resolver URLs.
-     * @returns {string[] | undefined}
+     * Connect to a public Kaspa wRPC endpoint for the given encoding and network identifier
+     * supplied via {@link IResolverConnect} interface.
+     * @see {@link IResolverConnect}, {@link RpcClient}
+     * @param {IResolverConnect | NetworkId | string} options
+     * @returns {Promise<RpcClient>}
      */
-    get urls() {
-        const ret = wasm.resolver_urls(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Fetches a public Kaspa wRPC endpoint for the given encoding and network identifier.
-     * @see {@link Encoding}, {@link NetworkId}, {@link Node}
-     * @param {Encoding} encoding
-     * @param {NetworkId | string} network_id
-     * @returns {Promise<NodeDescriptor>}
-     */
-    getNode(encoding, network_id) {
-        const ret = wasm.resolver_getNode(this.__wbg_ptr, encoding, addHeapObject(network_id));
+    connect(options) {
+        const ret = wasm.resolver_connect(this.__wbg_ptr, addHeapObject(options));
         return takeObject(ret);
     }
     /**
@@ -7625,14 +8455,22 @@ class Resolver {
         return takeObject(ret);
     }
     /**
-     * Connect to a public Kaspa wRPC endpoint for the given encoding and network identifier
-     * supplied via {@link IResolverConnect} interface.
-     * @see {@link IResolverConnect}, {@link RpcClient}
-     * @param {IResolverConnect | NetworkId | string} options
-     * @returns {Promise<RpcClient>}
+     * Fetches a public Kaspa wRPC endpoint for the given encoding and network identifier.
+     * @see {@link Encoding}, {@link NetworkId}, {@link Node}
+     * @param {Encoding} encoding
+     * @param {NetworkId | string} network_id
+     * @returns {Promise<NodeDescriptor>}
      */
-    connect(options) {
-        const ret = wasm.resolver_connect(this.__wbg_ptr, addHeapObject(options));
+    getNode(encoding, network_id) {
+        const ret = wasm.resolver_getNode(this.__wbg_ptr, encoding, addHeapObject(network_id));
+        return takeObject(ret);
+    }
+    /**
+     * List of public Kaspa Resolver URLs.
+     * @returns {string[] | undefined}
+     */
+    get urls() {
+        const ret = wasm.resolver_urls(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
@@ -7764,11 +8602,12 @@ class RpcClient {
 
     toJSON() {
         return {
-            url: this.url,
-            resolver: this.resolver,
+            networkId: this.networkId,
             isConnected: this.isConnected,
-            encoding: this.encoding,
             nodeId: this.nodeId,
+            url: this.url,
+            encoding: this.encoding,
+            resolver: this.resolver,
         };
     }
 
@@ -7792,86 +8631,27 @@ class RpcClient {
         wasm.__wbg_rpcclient_free(ptr, 0);
     }
     /**
-     * Retrieves the current number of blocks in the Kaspa BlockDAG.
-     * This is not a block count, not a "block height" and can not be
-     * used for transaction validation.
-     * Returned information: Current block count.
-     * @see {@link IGetBlockCountRequest}, {@link IGetBlockCountResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetBlockCountRequest | null} [request]
-     * @returns {Promise<IGetBlockCountResponse>}
+     * Retrieves multiple blocks from the Kaspa BlockDAG.
+     * Returned information: List of block information.
+     * @see {@link IGetBlocksRequest}, {@link IGetBlocksResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetBlocksRequest} request
+     * @returns {Promise<IGetBlocksResponse>}
      */
-    getBlockCount(request) {
-        const ret = wasm.rpcclient_getBlockCount(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
+    getBlocks(request) {
+        const ret = wasm.rpcclient_getBlocks(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
-     * Provides information about the Directed Acyclic Graph (DAG)
-     * structure of the Kaspa BlockDAG.
-     * Returned information: Number of blocks in the DAG,
-     * number of tips in the DAG, hash of the selected parent block,
-     * difficulty of the selected parent block, selected parent block
-     * blue score, selected parent block time.
-     * @see {@link IGetBlockDagInfoRequest}, {@link IGetBlockDagInfoResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetBlockDagInfoRequest | null} [request]
-     * @returns {Promise<IGetBlockDagInfoResponse>}
+     * Retrieves block headers from the Kaspa BlockDAG.
+     * Returned information: List of block headers.
+     * @see {@link IGetHeadersRequest}, {@link IGetHeadersResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetHeadersRequest} request
+     * @returns {Promise<IGetHeadersResponse>}
      */
-    getBlockDagInfo(request) {
-        const ret = wasm.rpcclient_getBlockDagInfo(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Returns the total current coin supply of Kaspa network.
-     * Returned information: Total coin supply.
-     * @see {@link IGetCoinSupplyRequest}, {@link IGetCoinSupplyResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetCoinSupplyRequest | null} [request]
-     * @returns {Promise<IGetCoinSupplyResponse>}
-     */
-    getCoinSupply(request) {
-        const ret = wasm.rpcclient_getCoinSupply(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Retrieves information about the peers connected to the Kaspa node.
-     * Returned information: Peer ID, IP address and port, connection
-     * status, protocol version.
-     * @see {@link IGetConnectedPeerInfoRequest}, {@link IGetConnectedPeerInfoResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetConnectedPeerInfoRequest | null} [request]
-     * @returns {Promise<IGetConnectedPeerInfoResponse>}
-     */
-    getConnectedPeerInfo(request) {
-        const ret = wasm.rpcclient_getConnectedPeerInfo(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Retrieves general information about the Kaspa node.
-     * Returned information: Version of the Kaspa node, protocol
-     * version, network identifier.
-     * This call is primarily used by gRPC clients.
-     * For wRPC clients, use {@link RpcClient.getServerInfo}.
-     * @see {@link IGetInfoRequest}, {@link IGetInfoResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetInfoRequest | null} [request]
-     * @returns {Promise<IGetInfoResponse>}
-     */
-    getInfo(request) {
-        const ret = wasm.rpcclient_getInfo(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Provides a list of addresses of known peers in the Kaspa
-     * network that the node can potentially connect to.
-     * Returned information: List of peer addresses.
-     * @see {@link IGetPeerAddressesRequest}, {@link IGetPeerAddressesResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetPeerAddressesRequest | null} [request]
-     * @returns {Promise<IGetPeerAddressesResponse>}
-     */
-    getPeerAddresses(request) {
-        const ret = wasm.rpcclient_getPeerAddresses(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
+    getHeaders(request) {
+        const ret = wasm.rpcclient_getHeaders(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -7888,6 +8668,56 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
+     * Submits a block to the Kaspa network.
+     * Returned information: None.
+     * @see {@link ISubmitBlockRequest}, {@link ISubmitBlockResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {ISubmitBlockRequest} request
+     * @returns {Promise<ISubmitBlockResponse>}
+     */
+    submitBlock(request) {
+        const ret = wasm.rpcclient_submitBlock(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves information about a subnetwork in the Kaspa BlockDAG.
+     * Returned information: Subnetwork information.
+     * @see {@link IGetSubnetworkRequest}, {@link IGetSubnetworkResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetSubnetworkRequest} request
+     * @returns {Promise<IGetSubnetworkResponse>}
+     */
+    getSubnetwork(request) {
+        const ret = wasm.rpcclient_getSubnetwork(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves the current number of blocks in the Kaspa BlockDAG.
+     * This is not a block count, not a "block height" and can not be
+     * used for transaction validation.
+     * Returned information: Current block count.
+     * @see {@link IGetBlockCountRequest}, {@link IGetBlockCountResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IGetBlockCountRequest | null} [request]
+     * @returns {Promise<IGetBlockCountResponse>}
+     */
+    getBlockCount(request) {
+        const ret = wasm.rpcclient_getBlockCount(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Returns the total current coin supply of Kaspa network.
+     * Returned information: Total coin supply.
+     * @see {@link IGetCoinSupplyRequest}, {@link IGetCoinSupplyResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IGetCoinSupplyRequest | null} [request]
+     * @returns {Promise<IGetCoinSupplyResponse>}
+     */
+    getCoinSupply(request) {
+        const ret = wasm.rpcclient_getCoinSupply(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
      * Retrieves current number of network connections
      * @see {@link IGetConnectionsRequest}, {@link IGetConnectionsResponse}
      * @throws `string` on an RPC error or a server-side error.
@@ -7896,57 +8726,6 @@ class RpcClient {
      */
     getConnections(request) {
         const ret = wasm.rpcclient_getConnections(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Retrieves the current sink block, which is the block with
-     * the highest cumulative difficulty in the Kaspa BlockDAG.
-     * Returned information: Sink block hash, sink block height.
-     * @see {@link IGetSinkRequest}, {@link IGetSinkResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetSinkRequest | null} [request]
-     * @returns {Promise<IGetSinkResponse>}
-     */
-    getSink(request) {
-        const ret = wasm.rpcclient_getSink(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Returns the blue score of the current sink block, indicating
-     * the total amount of work that has been done on the main chain
-     * leading up to that block.
-     * Returned information: Blue score of the sink block.
-     * @see {@link IGetSinkBlueScoreRequest}, {@link IGetSinkBlueScoreResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetSinkBlueScoreRequest | null} [request]
-     * @returns {Promise<IGetSinkBlueScoreResponse>}
-     */
-    getSinkBlueScore(request) {
-        const ret = wasm.rpcclient_getSinkBlueScore(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Tests the connection and responsiveness of a Kaspa node.
-     * Returned information: None.
-     * @see {@link IPingRequest}, {@link IPingResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IPingRequest | null} [request]
-     * @returns {Promise<IPingResponse>}
-     */
-    ping(request) {
-        const ret = wasm.rpcclient_ping(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Gracefully shuts down the Kaspa node.
-     * Returned information: None.
-     * @see {@link IShutdownRequest}, {@link IShutdownResponse}
-     * @throws `string` on an RPC error or a server-side error.
-     * @param {IShutdownRequest | null} [request]
-     * @returns {Promise<IShutdownResponse>}
-     */
-    shutdown(request) {
-        const ret = wasm.rpcclient_shutdown(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -7986,99 +8765,31 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
-     * Retrieves the current network configuration.
-     * Returned information: Current network configuration.
-     * @see {@link IGetCurrentNetworkRequest}, {@link IGetCurrentNetworkResponse}
+     * Retrieves a specific mempool entry by transaction ID.
+     * Returned information: Mempool entry information.
+     * @see {@link IGetMempoolEntryRequest}, {@link IGetMempoolEntryResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetMempoolEntryRequest} request
+     * @returns {Promise<IGetMempoolEntryResponse>}
+     */
+    getMempoolEntry(request) {
+        const ret = wasm.rpcclient_getMempoolEntry(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Provides information about the Directed Acyclic Graph (DAG)
+     * structure of the Kaspa BlockDAG.
+     * Returned information: Number of blocks in the DAG,
+     * number of tips in the DAG, hash of the selected parent block,
+     * difficulty of the selected parent block, selected parent block
+     * blue score, selected parent block time.
+     * @see {@link IGetBlockDagInfoRequest}, {@link IGetBlockDagInfoResponse}
      * @throws `string` on an RPC error or a server-side error.
-     * @param {IGetCurrentNetworkRequest | null} [request]
-     * @returns {Promise<IGetCurrentNetworkResponse>}
+     * @param {IGetBlockDagInfoRequest | null} [request]
+     * @returns {Promise<IGetBlockDagInfoResponse>}
      */
-    getCurrentNetwork(request) {
-        const ret = wasm.rpcclient_getCurrentNetwork(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Adds a peer to the Kaspa node's list of known peers.
-     * Returned information: None.
-     * @see {@link IAddPeerRequest}, {@link IAddPeerResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IAddPeerRequest} request
-     * @returns {Promise<IAddPeerResponse>}
-     */
-    addPeer(request) {
-        const ret = wasm.rpcclient_addPeer(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Bans a peer from connecting to the Kaspa node for a specified duration.
-     * Returned information: None.
-     * @see {@link IBanRequest}, {@link IBanResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IBanRequest} request
-     * @returns {Promise<IBanResponse>}
-     */
-    ban(request) {
-        const ret = wasm.rpcclient_ban(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Estimates the network's current hash rate in hashes per second.
-     * Returned information: Estimated network hashes per second.
-     * @see {@link IEstimateNetworkHashesPerSecondRequest}, {@link IEstimateNetworkHashesPerSecondResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IEstimateNetworkHashesPerSecondRequest} request
-     * @returns {Promise<IEstimateNetworkHashesPerSecondResponse>}
-     */
-    estimateNetworkHashesPerSecond(request) {
-        const ret = wasm.rpcclient_estimateNetworkHashesPerSecond(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Retrieves the balance of a specific address in the Kaspa BlockDAG.
-     * Returned information: Balance of the address.
-     * @see {@link IGetBalanceByAddressRequest}, {@link IGetBalanceByAddressResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetBalanceByAddressRequest} request
-     * @returns {Promise<IGetBalanceByAddressResponse>}
-     */
-    getBalanceByAddress(request) {
-        const ret = wasm.rpcclient_getBalanceByAddress(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Retrieves balances for multiple addresses in the Kaspa BlockDAG.
-     * Returned information: Balances of the addresses.
-     * @see {@link IGetBalancesByAddressesRequest}, {@link IGetBalancesByAddressesResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetBalancesByAddressesRequest | Address[] | string[]} request
-     * @returns {Promise<IGetBalancesByAddressesResponse>}
-     */
-    getBalancesByAddresses(request) {
-        const ret = wasm.rpcclient_getBalancesByAddresses(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Retrieves a specific block from the Kaspa BlockDAG.
-     * Returned information: Block information.
-     * @see {@link IGetBlockRequest}, {@link IGetBlockResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetBlockRequest} request
-     * @returns {Promise<IGetBlockResponse>}
-     */
-    getBlock(request) {
-        const ret = wasm.rpcclient_getBlock(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Retrieves multiple blocks from the Kaspa BlockDAG.
-     * Returned information: List of block information.
-     * @see {@link IGetBlocksRequest}, {@link IGetBlocksResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetBlocksRequest} request
-     * @returns {Promise<IGetBlocksResponse>}
-     */
-    getBlocks(request) {
-        const ret = wasm.rpcclient_getBlocks(this.__wbg_ptr, addHeapObject(request));
+    getBlockDagInfo(request) {
+        const ret = wasm.rpcclient_getBlockDagInfo(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -8094,51 +8805,40 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
-     * Checks if block is blue or not.
-     * Returned information: Block blueness.
-     * @see {@link IGetCurrentBlockColorRequest}, {@link IGetCurrentBlockColorResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetCurrentBlockColorRequest} request
-     * @returns {Promise<IGetCurrentBlockColorResponse>}
+     * Provides a list of addresses of known peers in the Kaspa
+     * network that the node can potentially connect to.
+     * Returned information: List of peer addresses.
+     * @see {@link IGetPeerAddressesRequest}, {@link IGetPeerAddressesResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IGetPeerAddressesRequest | null} [request]
+     * @returns {Promise<IGetPeerAddressesResponse>}
      */
-    getCurrentBlockColor(request) {
-        const ret = wasm.rpcclient_getCurrentBlockColor(this.__wbg_ptr, addHeapObject(request));
+    getPeerAddresses(request) {
+        const ret = wasm.rpcclient_getPeerAddresses(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
         return takeObject(ret);
     }
     /**
-     * Retrieves the estimated DAA (Difficulty Adjustment Algorithm)
-     * score timestamp estimate.
-     * Returned information: DAA score timestamp estimate.
-     * @see {@link IGetDaaScoreTimestampEstimateRequest}, {@link IGetDaaScoreTimestampEstimateResponse}
+     * Submits a transaction to the Kaspa network.
+     * Returned information: Submitted Transaction Id.
+     * @see {@link ISubmitTransactionRequest}, {@link ISubmitTransactionResponse}
      * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetDaaScoreTimestampEstimateRequest} request
-     * @returns {Promise<IGetDaaScoreTimestampEstimateResponse>}
+     * @param {ISubmitTransactionRequest} request
+     * @returns {Promise<ISubmitTransactionResponse>}
      */
-    getDaaScoreTimestampEstimate(request) {
-        const ret = wasm.rpcclient_getDaaScoreTimestampEstimate(this.__wbg_ptr, addHeapObject(request));
+    submitTransaction(request) {
+        const ret = wasm.rpcclient_submitTransaction(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
-     * Feerate estimates (experimental)
-     * @see {@link IGetFeeEstimateExperimentalRequest}, {@link IGetFeeEstimateExperimentalResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetFeeEstimateExperimentalRequest} request
-     * @returns {Promise<IGetFeeEstimateExperimentalResponse>}
+     * Retrieves the current network configuration.
+     * Returned information: Current network configuration.
+     * @see {@link IGetCurrentNetworkRequest}, {@link IGetCurrentNetworkResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IGetCurrentNetworkRequest | null} [request]
+     * @returns {Promise<IGetCurrentNetworkResponse>}
      */
-    getFeeEstimateExperimental(request) {
-        const ret = wasm.rpcclient_getFeeEstimateExperimental(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * Retrieves block headers from the Kaspa BlockDAG.
-     * Returned information: List of block headers.
-     * @see {@link IGetHeadersRequest}, {@link IGetHeadersResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetHeadersRequest} request
-     * @returns {Promise<IGetHeadersResponse>}
-     */
-    getHeaders(request) {
-        const ret = wasm.rpcclient_getHeaders(this.__wbg_ptr, addHeapObject(request));
+    getCurrentNetwork(request) {
+        const ret = wasm.rpcclient_getCurrentNetwork(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -8154,39 +8854,41 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
-     * Retrieves mempool entries associated with specific addresses.
-     * Returned information: List of mempool entries.
-     * @see {@link IGetMempoolEntriesByAddressesRequest}, {@link IGetMempoolEntriesByAddressesResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetMempoolEntriesByAddressesRequest} request
-     * @returns {Promise<IGetMempoolEntriesByAddressesResponse>}
+     * Returns the blue score of the current sink block, indicating
+     * the total amount of work that has been done on the main chain
+     * leading up to that block.
+     * Returned information: Blue score of the sink block.
+     * @see {@link IGetSinkBlueScoreRequest}, {@link IGetSinkBlueScoreResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IGetSinkBlueScoreRequest | null} [request]
+     * @returns {Promise<IGetSinkBlueScoreResponse>}
      */
-    getMempoolEntriesByAddresses(request) {
-        const ret = wasm.rpcclient_getMempoolEntriesByAddresses(this.__wbg_ptr, addHeapObject(request));
+    getSinkBlueScore(request) {
+        const ret = wasm.rpcclient_getSinkBlueScore(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
         return takeObject(ret);
     }
     /**
-     * Retrieves a specific mempool entry by transaction ID.
-     * Returned information: Mempool entry information.
-     * @see {@link IGetMempoolEntryRequest}, {@link IGetMempoolEntryResponse}
+     * Retrieves reward information for a block.
+     * Returned information: block color, confirmation count, reward, merging chain block, and header.
+     * @see {@link IGetBlockRewardInfoRequest}, {@link IGetBlockRewardInfoResponse}
      * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetMempoolEntryRequest} request
-     * @returns {Promise<IGetMempoolEntryResponse>}
+     * @param {IGetBlockRewardInfoRequest} request
+     * @returns {Promise<IGetBlockRewardInfoResponse>}
      */
-    getMempoolEntry(request) {
-        const ret = wasm.rpcclient_getMempoolEntry(this.__wbg_ptr, addHeapObject(request));
+    getBlockRewardInfo(request) {
+        const ret = wasm.rpcclient_getBlockRewardInfo(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
-     * Retrieves information about a subnetwork in the Kaspa BlockDAG.
-     * Returned information: Subnetwork information.
-     * @see {@link IGetSubnetworkRequest}, {@link IGetSubnetworkResponse}
+     * Retrieves the balance of a specific address in the Kaspa BlockDAG.
+     * Returned information: Balance of the address.
+     * @see {@link IGetBalanceByAddressRequest}, {@link IGetBalanceByAddressResponse}
      * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetSubnetworkRequest} request
-     * @returns {Promise<IGetSubnetworkResponse>}
+     * @param {IGetBalanceByAddressRequest} request
+     * @returns {Promise<IGetBalanceByAddressResponse>}
      */
-    getSubnetwork(request) {
-        const ret = wasm.rpcclient_getSubnetwork(this.__wbg_ptr, addHeapObject(request));
+    getBalanceByAddress(request) {
+        const ret = wasm.rpcclient_getBalanceByAddress(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -8203,15 +8905,51 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
-     * Retrieves the virtual chain corresponding to a specified block hash.
-     * Returned information: Virtual chain information.
-     * @see {@link IGetVirtualChainFromBlockRequest}, {@link IGetVirtualChainFromBlockResponse}
-     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetVirtualChainFromBlockRequest} request
-     * @returns {Promise<IGetVirtualChainFromBlockResponse>}
+     * Retrieves information about the peers connected to the Kaspa node.
+     * Returned information: Peer ID, IP address and port, connection
+     * status, protocol version.
+     * @see {@link IGetConnectedPeerInfoRequest}, {@link IGetConnectedPeerInfoResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IGetConnectedPeerInfoRequest | null} [request]
+     * @returns {Promise<IGetConnectedPeerInfoResponse>}
      */
-    getVirtualChainFromBlock(request) {
-        const ret = wasm.rpcclient_getVirtualChainFromBlock(this.__wbg_ptr, addHeapObject(request));
+    getConnectedPeerInfo(request) {
+        const ret = wasm.rpcclient_getConnectedPeerInfo(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Checks if block is blue or not.
+     * Returned information: Block blueness.
+     * @see {@link IGetCurrentBlockColorRequest}, {@link IGetCurrentBlockColorResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetCurrentBlockColorRequest} request
+     * @returns {Promise<IGetCurrentBlockColorResponse>}
+     */
+    getCurrentBlockColor(request) {
+        const ret = wasm.rpcclient_getCurrentBlockColor(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Get UTXO Return Addresses.
+     * @see {@link IGetUtxoReturnAddressRequest}, {@link IGetUtxoReturnAddressResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetUtxoReturnAddressRequest} request
+     * @returns {Promise<IGetUtxoReturnAddressResponse>}
+     */
+    getUtxoReturnAddress(request) {
+        const ret = wasm.rpcclient_getUtxoReturnAddress(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves balances for multiple addresses in the Kaspa BlockDAG.
+     * Returned information: Balances of the addresses.
+     * @see {@link IGetBalancesByAddressesRequest}, {@link IGetBalancesByAddressesResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetBalancesByAddressesRequest | Address[] | string[]} request
+     * @returns {Promise<IGetBalancesByAddressesResponse>}
+     */
+    getBalancesByAddresses(request) {
+        const ret = wasm.rpcclient_getBalancesByAddresses(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -8227,27 +8965,26 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
-     * Submits a block to the Kaspa network.
-     * Returned information: None.
-     * @see {@link ISubmitBlockRequest}, {@link ISubmitBlockResponse}
+     * Retrieves the virtual chain corresponding to a specified block hash.
+     * Returned information: Virtual chain information.
+     * @see {@link IGetVirtualChainFromBlockRequest}, {@link IGetVirtualChainFromBlockResponse}
      * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {ISubmitBlockRequest} request
-     * @returns {Promise<ISubmitBlockResponse>}
+     * @param {IGetVirtualChainFromBlockRequest} request
+     * @returns {Promise<IGetVirtualChainFromBlockResponse>}
      */
-    submitBlock(request) {
-        const ret = wasm.rpcclient_submitBlock(this.__wbg_ptr, addHeapObject(request));
+    getVirtualChainFromBlock(request) {
+        const ret = wasm.rpcclient_getVirtualChainFromBlock(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
-     * Submits a transaction to the Kaspa network.
-     * Returned information: Submitted Transaction Id.
-     * @see {@link ISubmitTransactionRequest}, {@link ISubmitTransactionResponse}
+     * Feerate estimates (experimental)
+     * @see {@link IGetFeeEstimateExperimentalRequest}, {@link IGetFeeEstimateExperimentalResponse}
      * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {ISubmitTransactionRequest} request
-     * @returns {Promise<ISubmitTransactionResponse>}
+     * @param {IGetFeeEstimateExperimentalRequest} request
+     * @returns {Promise<IGetFeeEstimateExperimentalResponse>}
      */
-    submitTransaction(request) {
-        const ret = wasm.rpcclient_submitTransaction(this.__wbg_ptr, addHeapObject(request));
+    getFeeEstimateExperimental(request) {
+        const ret = wasm.rpcclient_getFeeEstimateExperimental(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -8260,6 +8997,80 @@ class RpcClient {
      */
     submitTransactionReplacement(request) {
         const ret = wasm.rpcclient_submitTransactionReplacement(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves the virtual chain corresponding to a specified block hash.
+     * Returned information: Virtual chain information. (Version 2)
+     * May be used to get fully populated transactions
+     * @see {@link IGetVirtualChainFromBlockV2Request}, {@link IGetVirtualChainFromBlockV2Response}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetVirtualChainFromBlockV2Request} request
+     * @returns {Promise<IGetVirtualChainFromBlockV2Response>}
+     */
+    getVirtualChainFromBlockV2(request) {
+        const ret = wasm.rpcclient_getVirtualChainFromBlockV2(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves the estimated DAA (Difficulty Adjustment Algorithm)
+     * score timestamp estimate.
+     * Returned information: DAA score timestamp estimate.
+     * @see {@link IGetDaaScoreTimestampEstimateRequest}, {@link IGetDaaScoreTimestampEstimateResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetDaaScoreTimestampEstimateRequest} request
+     * @returns {Promise<IGetDaaScoreTimestampEstimateResponse>}
+     */
+    getDaaScoreTimestampEstimate(request) {
+        const ret = wasm.rpcclient_getDaaScoreTimestampEstimate(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves mempool entries associated with specific addresses.
+     * Returned information: List of mempool entries.
+     * @see {@link IGetMempoolEntriesByAddressesRequest}, {@link IGetMempoolEntriesByAddressesResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetMempoolEntriesByAddressesRequest} request
+     * @returns {Promise<IGetMempoolEntriesByAddressesResponse>}
+     */
+    getMempoolEntriesByAddresses(request) {
+        const ret = wasm.rpcclient_getMempoolEntriesByAddresses(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Estimates the network's current hash rate in hashes per second.
+     * Returned information: Estimated network hashes per second.
+     * @see {@link IEstimateNetworkHashesPerSecondRequest}, {@link IEstimateNetworkHashesPerSecondResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IEstimateNetworkHashesPerSecondRequest} request
+     * @returns {Promise<IEstimateNetworkHashesPerSecondResponse>}
+     */
+    estimateNetworkHashesPerSecond(request) {
+        const ret = wasm.rpcclient_estimateNetworkHashesPerSecond(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Bans a peer from connecting to the Kaspa node for a specified duration.
+     * Returned information: None.
+     * @see {@link IBanRequest}, {@link IBanResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IBanRequest} request
+     * @returns {Promise<IBanResponse>}
+     */
+    ban(request) {
+        const ret = wasm.rpcclient_ban(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Tests the connection and responsiveness of a Kaspa node.
+     * Returned information: None.
+     * @see {@link IPingRequest}, {@link IPingResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IPingRequest | null} [request]
+     * @returns {Promise<IPingResponse>}
+     */
+    ping(request) {
+        const ret = wasm.rpcclient_ping(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -8276,14 +9087,67 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
-     * Get UTXO Return Addresses.
-     * @see {@link IGetUtxoReturnAddressRequest}, {@link IGetUtxoReturnAddressResponse}
+     * Adds a peer to the Kaspa node's list of known peers.
+     * Returned information: None.
+     * @see {@link IAddPeerRequest}, {@link IAddPeerResponse}
      * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
-     * @param {IGetUtxoReturnAddressRequest} request
-     * @returns {Promise<IGetUtxoReturnAddressResponse>}
+     * @param {IAddPeerRequest} request
+     * @returns {Promise<IAddPeerResponse>}
      */
-    getUtxoReturnAddress(request) {
-        const ret = wasm.rpcclient_getUtxoReturnAddress(this.__wbg_ptr, addHeapObject(request));
+    addPeer(request) {
+        const ret = wasm.rpcclient_addPeer(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves general information about the Kaspa node.
+     * Returned information: Version of the Kaspa node, protocol
+     * version, network identifier.
+     * This call is primarily used by gRPC clients.
+     * For wRPC clients, use {@link RpcClient.getServerInfo}.
+     * @see {@link IGetInfoRequest}, {@link IGetInfoResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IGetInfoRequest | null} [request]
+     * @returns {Promise<IGetInfoResponse>}
+     */
+    getInfo(request) {
+        const ret = wasm.rpcclient_getInfo(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves the current sink block, which is the block with
+     * the highest cumulative difficulty in the Kaspa BlockDAG.
+     * Returned information: Sink block hash, sink block height.
+     * @see {@link IGetSinkRequest}, {@link IGetSinkResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IGetSinkRequest | null} [request]
+     * @returns {Promise<IGetSinkResponse>}
+     */
+    getSink(request) {
+        const ret = wasm.rpcclient_getSink(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Gracefully shuts down the Kaspa node.
+     * Returned information: None.
+     * @see {@link IShutdownRequest}, {@link IShutdownResponse}
+     * @throws `string` on an RPC error or a server-side error.
+     * @param {IShutdownRequest | null} [request]
+     * @returns {Promise<IShutdownResponse>}
+     */
+    shutdown(request) {
+        const ret = wasm.rpcclient_shutdown(this.__wbg_ptr, isLikeNone(request) ? 0 : addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Retrieves a specific block from the Kaspa BlockDAG.
+     * Returned information: Block information.
+     * @see {@link IGetBlockRequest}, {@link IGetBlockResponse}
+     * @throws `string` on an RPC error, a server-side error or when supplying incorrect arguments.
+     * @param {IGetBlockRequest} request
+     * @returns {Promise<IGetBlockResponse>}
+     */
+    getBlock(request) {
+        const ret = wasm.rpcclient_getBlock(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -8314,6 +9178,16 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
+     * Manage subscription for a new block template notification event.
+     * New block template notification event is produced when a new block
+     * template is generated for mining in the Kaspa BlockDAG.
+     * @returns {Promise<void>}
+     */
+    subscribeNewBlockTemplate() {
+        const ret = wasm.rpcclient_subscribeNewBlockTemplate(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
      * @returns {Promise<void>}
      */
     unsubscribeFinalityConflict() {
@@ -8321,20 +9195,10 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
-     * Manage subscription for a finality conflict resolved notification event.
-     * Finality conflict resolved notification event is produced when a finality
-     * conflict in the Kaspa BlockDAG is resolved.
      * @returns {Promise<void>}
      */
-    subscribeFinalityConflictResolved() {
-        const ret = wasm.rpcclient_subscribeFinalityConflictResolved(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @returns {Promise<void>}
-     */
-    unsubscribeFinalityConflictResolved() {
-        const ret = wasm.rpcclient_unsubscribeFinalityConflictResolved(this.__wbg_ptr);
+    unsubscribeNewBlockTemplate() {
+        const ret = wasm.rpcclient_unsubscribeNewBlockTemplate(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
@@ -8355,6 +9219,23 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
+     * Manage subscription for a finality conflict resolved notification event.
+     * Finality conflict resolved notification event is produced when a finality
+     * conflict in the Kaspa BlockDAG is resolved.
+     * @returns {Promise<void>}
+     */
+    subscribeFinalityConflictResolved() {
+        const ret = wasm.rpcclient_subscribeFinalityConflictResolved(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {Promise<void>}
+     */
+    unsubscribeFinalityConflictResolved() {
+        const ret = wasm.rpcclient_unsubscribeFinalityConflictResolved(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
      * Manage subscription for a pruning point UTXO set override notification event.
      * Pruning point UTXO set override notification event is produced when the
      * UTXO set override for the pruning point changes in the Kaspa BlockDAG.
@@ -8369,23 +9250,6 @@ class RpcClient {
      */
     unsubscribePruningPointUtxoSetOverride() {
         const ret = wasm.rpcclient_unsubscribePruningPointUtxoSetOverride(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Manage subscription for a new block template notification event.
-     * New block template notification event is produced when a new block
-     * template is generated for mining in the Kaspa BlockDAG.
-     * @returns {Promise<void>}
-     */
-    subscribeNewBlockTemplate() {
-        const ret = wasm.rpcclient_subscribeNewBlockTemplate(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @returns {Promise<void>}
-     */
-    unsubscribeNewBlockTemplate() {
-        const ret = wasm.rpcclient_unsubscribeNewBlockTemplate(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
@@ -8454,6 +9318,43 @@ class RpcClient {
         return takeObject(ret);
     }
     /**
+     * Disconnect from the Kaspa RPC server.
+     * @returns {Promise<void>}
+     */
+    disconnect() {
+        const ret = wasm.rpcclient_disconnect(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Stop background RPC services (automatically stopped when invoking {@link RpcClient.disconnect}).
+     * @returns {Promise<void>}
+     */
+    stop() {
+        const ret = wasm.rpcclient_stop(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Start background RPC services (automatically started when invoking {@link RpcClient.connect}).
+     * @returns {Promise<void>}
+     */
+    start() {
+        const ret = wasm.rpcclient_start(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Connect to the Kaspa RPC server. This function starts a background
+     * task that connects and reconnects to the server if the connection
+     * is terminated.  Use [`disconnect()`](Self::disconnect()) to
+     * terminate the connection.
+     * @see {@link IConnectOptions} interface for more details.
+     * @param {IConnectOptions | undefined | null} [args]
+     * @returns {Promise<void>}
+     */
+    connect(args) {
+        const ret = wasm.rpcclient_connect(this.__wbg_ptr, isLikeNone(args) ? 0 : addHeapObject(args));
+        return takeObject(ret);
+    }
+    /**
      * @param {Encoding} encoding
      * @param {NetworkType | NetworkId | string} network
      * @returns {number}
@@ -8517,56 +9418,20 @@ class RpcClient {
         }
     }
     /**
-     *
-     * Create a new RPC client with optional {@link Encoding} and a `url`.
-     *
-     * @see {@link IRpcConfig} interface for more details.
-     * @param {IRpcConfig | null} [config]
+     * Current nerwork id
+     * @returns {NetworkId | undefined}
      */
-    constructor(config) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.rpcclient_ctor(retptr, isLikeNone(config) ? 0 : addHeapObject(config));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            RpcClientFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
+    get networkId() {
+        const ret = wasm.rpcclient_networkId(this.__wbg_ptr);
+        return ret === 0 ? undefined : NetworkId.__wrap(ret);
     }
     /**
-     * The current URL of the RPC client.
-     * @returns {string | undefined}
+     * The current connection status of the RPC client.
+     * @returns {boolean}
      */
-    get url() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.rpcclient_url(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            let v1;
-            if (r0 !== 0) {
-                v1 = getStringFromWasm0(r0, r1).slice();
-                wasm.__wbindgen_export_3(r0, r1 * 1, 1);
-            }
-            return v1;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Current rpc resolver
-     * @returns {Resolver | undefined}
-     */
-    get resolver() {
-        const ret = wasm.rpcclient_resolver(this.__wbg_ptr);
-        return ret === 0 ? undefined : Resolver.__wrap(ret);
+    get isConnected() {
+        const ret = wasm.rpcclient_isConnected(this.__wbg_ptr);
+        return ret !== 0;
     }
     /**
      * Set the resolver for the RPC client.
@@ -8589,6 +9454,15 @@ class RpcClient {
         }
     }
     /**
+     * Triggers a disconnection on the underlying WebSocket
+     * if the WebSocket is in connected state.
+     * This is intended for debug purposes only.
+     * Can be used to test application reconnection logic.
+     */
+    triggerAbort() {
+        wasm.rpcclient_triggerAbort(this.__wbg_ptr);
+    }
+    /**
      * Set the network id for the RPC client.
      * This setting will take effect on the next connection.
      * @param {NetworkId | string} network_id
@@ -8605,34 +9479,6 @@ class RpcClient {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * The current connection status of the RPC client.
-     * @returns {boolean}
-     */
-    get isConnected() {
-        const ret = wasm.rpcclient_isConnected(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * The current protocol encoding.
-     * @returns {string}
-     */
-    get encoding() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.rpcclient_encoding(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -8654,52 +9500,6 @@ class RpcClient {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
-    }
-    /**
-     * Connect to the Kaspa RPC server. This function starts a background
-     * task that connects and reconnects to the server if the connection
-     * is terminated.  Use [`disconnect()`](Self::disconnect()) to
-     * terminate the connection.
-     * @see {@link IConnectOptions} interface for more details.
-     * @param {IConnectOptions | undefined | null} [args]
-     * @returns {Promise<void>}
-     */
-    connect(args) {
-        const ret = wasm.rpcclient_connect(this.__wbg_ptr, isLikeNone(args) ? 0 : addHeapObject(args));
-        return takeObject(ret);
-    }
-    /**
-     * Disconnect from the Kaspa RPC server.
-     * @returns {Promise<void>}
-     */
-    disconnect() {
-        const ret = wasm.rpcclient_disconnect(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Start background RPC services (automatically started when invoking {@link RpcClient.connect}).
-     * @returns {Promise<void>}
-     */
-    start() {
-        const ret = wasm.rpcclient_start(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Stop background RPC services (automatically stopped when invoking {@link RpcClient.disconnect}).
-     * @returns {Promise<void>}
-     */
-    stop() {
-        const ret = wasm.rpcclient_stop(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Triggers a disconnection on the underlying WebSocket
-     * if the WebSocket is in connected state.
-     * This is intended for debug purposes only.
-     * Can be used to test application reconnection logic.
-     */
-    triggerAbort() {
-        wasm.rpcclient_triggerAbort(this.__wbg_ptr);
     }
     /**
      *
@@ -8829,6 +9629,26 @@ class RpcClient {
     }
     /**
      *
+     * Unregister a single event listener callback from all events.
+     *
+     *
+     * @param {RpcEventCallback} callback
+     */
+    clearEventListener(callback) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.rpcclient_clearEventListener(retptr, this.__wbg_ptr, addHeapObject(callback));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     *
      * Unregister an event listener.
      * This function will remove the callback for the specified event.
      * If the `callback` is not supplied, all callbacks will be
@@ -8842,26 +9662,6 @@ class RpcClient {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.rpcclient_removeEventListener(retptr, this.__wbg_ptr, addHeapObject(event), isLikeNone(callback) ? 0 : addHeapObject(callback));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            if (r1) {
-                throw takeObject(r0);
-            }
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     *
-     * Unregister a single event listener callback from all events.
-     *
-     *
-     * @param {RpcEventCallback} callback
-     */
-    clearEventListener(callback) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.rpcclient_clearEventListener(retptr, this.__wbg_ptr, addHeapObject(callback));
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             if (r1) {
@@ -8887,6 +9687,78 @@ class RpcClient {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * The current URL of the RPC client.
+     * @returns {string | undefined}
+     */
+    get url() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.rpcclient_url(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v1;
+            if (r0 !== 0) {
+                v1 = getStringFromWasm0(r0, r1).slice();
+                wasm.__wbindgen_export_3(r0, r1 * 1, 1);
+            }
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     *
+     * Create a new RPC client with optional {@link Encoding} and a `url`.
+     *
+     * @see {@link IRpcConfig} interface for more details.
+     * @param {IRpcConfig | null} [config]
+     */
+    constructor(config) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.rpcclient_ctor(retptr, isLikeNone(config) ? 0 : addHeapObject(config));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            RpcClientFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The current protocol encoding.
+     * @returns {string}
+     */
+    get encoding() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.rpcclient_encoding(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Current rpc resolver
+     * @returns {Resolver | undefined}
+     */
+    get resolver() {
+        const ret = wasm.rpcclient_resolver(this.__wbg_ptr);
+        return ret === 0 ? undefined : Resolver.__wrap(ret);
     }
 }
 module.exports.RpcClient = RpcClient;
@@ -8937,22 +9809,17 @@ class ScriptBuilder {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_scriptbuilder_free(ptr, 0);
     }
-    constructor() {
-        const ret = wasm.scriptbuilder_new();
-        this.__wbg_ptr = ret >>> 0;
-        ScriptBuilderFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
     /**
      * Creates a new ScriptBuilder over an existing script.
      * Supplied script can be represented as an `Uint8Array` or a `HexString`.
      * @param {HexString | Uint8Array} script
+     * @param {ScriptBuilderOptions | null} [options]
      * @returns {ScriptBuilder}
      */
-    static fromScript(script) {
+    static fromScript(script, options) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.scriptbuilder_fromScript(retptr, addHeapObject(script));
+            wasm.scriptbuilder_fromScript(retptr, addHeapObject(script), isLikeNone(options) ? 0 : addHeapObject(options));
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -8965,6 +9832,130 @@ class ScriptBuilder {
         }
     }
     /**
+     * @param {bigint} sequence
+     * @returns {ScriptBuilder}
+     */
+    addSequence(sequence) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.scriptbuilder_addLockTime(retptr, this.__wbg_ptr, sequence);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return ScriptBuilder.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Get script bytes represented by a hex string.
+     * @returns {HexString}
+     */
+    toString() {
+        const ret = wasm.scriptbuilder_toString(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @param {bigint} lock_time
+     * @returns {ScriptBuilder}
+     */
+    addLockTime(lock_time) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.scriptbuilder_addLockTime(retptr, this.__wbg_ptr, lock_time);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return ScriptBuilder.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {HexString | Uint8Array} data
+     * @returns {number}
+     */
+    static canonicalDataSize(data) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.scriptbuilder_canonicalDataSize(retptr, addHeapObject(data));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return r0 >>> 0;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Creates an equivalent pay-to-script-hash script.
+     * Can be used to create an P2SH address.
+     * @see {@link addressFromScriptPublicKey}
+     * @returns {ScriptPublicKey}
+     */
+    createPayToScriptHashScript() {
+        const ret = wasm.scriptbuilder_createPayToScriptHashScript(this.__wbg_ptr);
+        return ScriptPublicKey.__wrap(ret);
+    }
+    /**
+     * Generates a signature script that fits a pay-to-script-hash script.
+     * @param {HexString | Uint8Array} signature
+     * @returns {HexString}
+     */
+    encodePayToScriptHashSignatureScript(signature) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.scriptbuilder_encodePayToScriptHashSignatureScript(retptr, this.__wbg_ptr, addHeapObject(signature));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {ScriptBuilderOptions | null} [options]
+     */
+    constructor(options) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.scriptbuilder_new(retptr, isLikeNone(options) ? 0 : addHeapObject(options));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            ScriptBuilderFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Drains (empties) the script builder, returning the
+     * script bytes represented by a hex string.
+     * @returns {HexString}
+     */
+    drain() {
+        const ret = wasm.scriptbuilder_drain(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
      * Pushes the passed opcode to the end of the script. The script will not
      * be modified if pushing the opcode would cause the script to exceed the
      * maximum allowed script engine size.
@@ -8975,6 +9966,25 @@ class ScriptBuilder {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.scriptbuilder_addOp(retptr, this.__wbg_ptr, op);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return ScriptBuilder.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {bigint} value
+     * @returns {ScriptBuilder}
+     */
+    addI64(value) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.scriptbuilder_addI64(retptr, this.__wbg_ptr, value);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -9012,11 +10022,11 @@ class ScriptBuilder {
      * chooses canonical opcodes depending on the length of the data.
      *
      * A zero length buffer will lead to a push of empty data onto the stack (Op0 = OpFalse)
-     * and any push of data greater than [`MAX_SCRIPT_ELEMENT_SIZE`](kaspa_txscript::MAX_SCRIPT_ELEMENT_SIZE) will not modify
+     * and any push of data greater than the maximum script element size will not modify
      * the script since that is not allowed by the script engine.
      *
      * Also, the script will not be modified if pushing the data would cause the script to
-     * exceed the maximum allowed script engine size [`MAX_SCRIPTS_SIZE`](kaspa_txscript::MAX_SCRIPTS_SIZE).
+     * exceed the maximum allowed script engine size.
      * @param {HexString | Uint8Array} data
      * @returns {ScriptBuilder}
      */
@@ -9031,129 +10041,6 @@ class ScriptBuilder {
                 throw takeObject(r1);
             }
             return ScriptBuilder.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {bigint} value
-     * @returns {ScriptBuilder}
-     */
-    addI64(value) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.scriptbuilder_addI64(retptr, this.__wbg_ptr, value);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return ScriptBuilder.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {bigint} lock_time
-     * @returns {ScriptBuilder}
-     */
-    addLockTime(lock_time) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.scriptbuilder_addLockTime(retptr, this.__wbg_ptr, lock_time);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return ScriptBuilder.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {bigint} sequence
-     * @returns {ScriptBuilder}
-     */
-    addSequence(sequence) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.scriptbuilder_addLockTime(retptr, this.__wbg_ptr, sequence);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return ScriptBuilder.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {HexString | Uint8Array} data
-     * @returns {number}
-     */
-    static canonicalDataSize(data) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.scriptbuilder_canonicalDataSize(retptr, addHeapObject(data));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return r0 >>> 0;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Get script bytes represented by a hex string.
-     * @returns {HexString}
-     */
-    toString() {
-        const ret = wasm.scriptbuilder_toString(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Drains (empties) the script builder, returning the
-     * script bytes represented by a hex string.
-     * @returns {HexString}
-     */
-    drain() {
-        const ret = wasm.scriptbuilder_drain(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Creates an equivalent pay-to-script-hash script.
-     * Can be used to create an P2SH address.
-     * @see {@link addressFromScriptPublicKey}
-     * @returns {ScriptPublicKey}
-     */
-    createPayToScriptHashScript() {
-        const ret = wasm.scriptbuilder_createPayToScriptHashScript(this.__wbg_ptr);
-        return ScriptPublicKey.__wrap(ret);
-    }
-    /**
-     * Generates a signature script that fits a pay-to-script-hash script.
-     * @param {HexString | Uint8Array} signature
-     * @returns {HexString}
-     */
-    encodePayToScriptHashSignatureScript(signature) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.scriptbuilder_encodePayToScriptHashSignatureScript(retptr, this.__wbg_ptr, addHeapObject(signature));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -9306,6 +10193,25 @@ class SetAadOptions {
         wasm.__wbg_setaadoptions_free(ptr, 0);
     }
     /**
+     * @param {Function} value
+     */
+    set transform(value) {
+        wasm.setaadoptions_set_transform(this.__wbg_ptr, addHeapObject(value));
+    }
+    /**
+     * @returns {number}
+     */
+    get plaintextLength() {
+        const ret = wasm.setaadoptions_plaintextLength(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} value
+     */
+    set plaintext_length(value) {
+        wasm.setaadoptions_set_plaintext_length(this.__wbg_ptr, value);
+    }
+    /**
      * @param {Function} flush
      * @param {number} plaintext_length
      * @param {Function} transform
@@ -9330,30 +10236,11 @@ class SetAadOptions {
         wasm.setaadoptions_set_flush(this.__wbg_ptr, addHeapObject(value));
     }
     /**
-     * @returns {number}
-     */
-    get plaintextLength() {
-        const ret = wasm.setaadoptions_plaintextLength(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @param {number} value
-     */
-    set plaintext_length(value) {
-        wasm.setaadoptions_set_plaintext_length(this.__wbg_ptr, value);
-    }
-    /**
      * @returns {Function}
      */
     get transform() {
         const ret = wasm.setaadoptions_transform(this.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * @param {Function} value
-     */
-    set transform(value) {
-        wasm.setaadoptions_set_transform(this.__wbg_ptr, addHeapObject(value));
     }
 }
 module.exports.SetAadOptions = SetAadOptions;
@@ -9452,6 +10339,12 @@ class StreamTransformOptions {
         wasm.__wbg_streamtransformoptions_free(ptr, 0);
     }
     /**
+     * @param {Function} value
+     */
+    set transform(value) {
+        wasm.streamtransformoptions_set_transform(this.__wbg_ptr, addHeapObject(value));
+    }
+    /**
      * @param {Function} flush
      * @param {Function} transform
      */
@@ -9481,12 +10374,6 @@ class StreamTransformOptions {
         const ret = wasm.streamtransformoptions_transform(this.__wbg_ptr);
         return takeObject(ret);
     }
-    /**
-     * @param {Function} value
-     */
-    set transform(value) {
-        wasm.streamtransformoptions_set_transform(this.__wbg_ptr, addHeapObject(value));
-    }
 }
 module.exports.StreamTransformOptions = StreamTransformOptions;
 
@@ -9512,15 +10399,16 @@ class Transaction {
 
     toJSON() {
         return {
-            id: this.id,
-            inputs: this.inputs,
-            outputs: this.outputs,
             version: this.version,
             lockTime: this.lockTime,
-            gas: this.gas,
+            storageMass: this.storageMass,
+            inputs: this.inputs,
+            outputs: this.outputs,
             subnetworkId: this.subnetworkId,
             payload: this.payload,
+            gas: this.gas,
             mass: this.mass,
+            id: this.id,
         };
     }
 
@@ -9544,56 +10432,6 @@ class Transaction {
         wasm.__wbg_transaction_free(ptr, 0);
     }
     /**
-     * Determines whether or not a transaction is a coinbase transaction. A coinbase
-     * transaction is a special transaction created by miners that distributes fees and block subsidy
-     * to the previous blocks' miners, and specifies the script_pub_key that will be used to pay the current
-     * miner in future blocks.
-     * @returns {boolean}
-     */
-    is_coinbase() {
-        const ret = wasm.transaction_is_coinbase(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * Recompute and finalize the tx id based on updated tx fields
-     * @returns {Hash}
-     */
-    finalize() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.transaction_finalize(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return Hash.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Returns the transaction ID
-     * @returns {string}
-     */
-    get id() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.transaction_id(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
      * @param {ITransaction | Transaction} js_value
      */
     constructor(js_value) {
@@ -9615,11 +10453,202 @@ class Transaction {
         }
     }
     /**
+     * @returns {number}
+     */
+    get version() {
+        const ret = wasm.transaction_version(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Determines whether or not a transaction is a coinbase transaction. A coinbase
+     * transaction is a special transaction created by miners that distributes fees and block subsidy
+     * to the previous blocks' miners, and specifies the script_pub_key that will be used to pay the current
+     * miner in future blocks.
+     * @returns {boolean}
+     */
+    is_coinbase() {
+        const ret = wasm.transaction_is_coinbase(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @param {number} v
+     */
+    set version(v) {
+        wasm.transaction_set_version(this.__wbg_ptr, v);
+    }
+    /**
+     * @returns {bigint}
+     */
+    get lockTime() {
+        const ret = wasm.transaction_lockTime(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * @param {bigint} v
+     */
+    set lockTime(v) {
+        wasm.transaction_set_lockTime(this.__wbg_ptr, v);
+    }
+    /**
+     * @returns {bigint}
+     */
+    get storageMass() {
+        const ret = wasm.transaction_get_mass(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * @param {bigint} v
+     */
+    set storageMass(v) {
+        wasm.transaction_set_mass(this.__wbg_ptr, v);
+    }
+    /**
      * @returns {TransactionInput[]}
      */
     get inputs() {
         const ret = wasm.transaction_get_inputs_as_js_array(this.__wbg_ptr);
         return takeObject(ret);
+    }
+    /**
+     * @returns {TransactionOutput[]}
+     */
+    get outputs() {
+        const ret = wasm.transaction_get_outputs_as_js_array(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {string}
+     */
+    get subnetworkId() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.transaction_get_subnetwork_id_as_hex(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @param {(ITransactionInput | TransactionInput)[]} js_value
+     */
+    set inputs(js_value) {
+        try {
+            wasm.transaction_set_inputs_from_js_array(this.__wbg_ptr, addBorrowedObject(js_value));
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    get payload() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.transaction_get_payload_as_hex_string(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @param {(ITransactionOutput | TransactionOutput)[]} js_value
+     */
+    set outputs(js_value) {
+        try {
+            wasm.transaction_set_outputs_from_js_array(this.__wbg_ptr, addBorrowedObject(js_value));
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {any} js_value
+     */
+    set payload(js_value) {
+        wasm.transaction_set_payload_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
+    }
+    /**
+     * @param {(IGenesisCovenantGroup | GenesisCovenantGroup)[]} groups
+     */
+    populateGenesisCovenants(groups) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.transaction_populateGenesisCovenants(retptr, this.__wbg_ptr, addBorrowedObject(groups));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {any} js_value
+     */
+    set subnetworkId(js_value) {
+        wasm.transaction_set_subnetwork_id_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
+    }
+    /**
+     * @returns {bigint}
+     */
+    get gas() {
+        const ret = wasm.transaction_gas(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * @param {bigint} v
+     */
+    set gas(v) {
+        wasm.transaction_set_gas(this.__wbg_ptr, v);
+    }
+    /**
+     * Recompute and finalize the tx id based on updated tx fields
+     * @returns {Hash}
+     */
+    finalize() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.transaction_finalize(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return Hash.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @deprecated Use `storageMass` instead
+     * @returns {bigint}
+     */
+    get mass() {
+        const ret = wasm.transaction_get_mass(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * @deprecated Use `storageMass` instead
+     * @param {bigint} v
+     */
+    set mass(v) {
+        wasm.transaction_set_mass(this.__wbg_ptr, v);
     }
     /**
      * Returns a list of unique addresses used by transaction inputs.
@@ -9645,80 +10674,15 @@ class Transaction {
         }
     }
     /**
-     * @param {(ITransactionInput | TransactionInput)[]} js_value
-     */
-    set inputs(js_value) {
-        try {
-            wasm.transaction_set_inputs_from_js_array(this.__wbg_ptr, addBorrowedObject(js_value));
-        } finally {
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * @returns {TransactionOutput[]}
-     */
-    get outputs() {
-        const ret = wasm.transaction_get_outputs_as_js_array(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {(ITransactionOutput | TransactionOutput)[]} js_value
-     */
-    set outputs(js_value) {
-        try {
-            wasm.transaction_set_outputs_from_js_array(this.__wbg_ptr, addBorrowedObject(js_value));
-        } finally {
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * @returns {number}
-     */
-    get version() {
-        const ret = wasm.transaction_version(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @param {number} v
-     */
-    set version(v) {
-        wasm.transaction_set_version(this.__wbg_ptr, v);
-    }
-    /**
-     * @returns {bigint}
-     */
-    get lockTime() {
-        const ret = wasm.transaction_lockTime(this.__wbg_ptr);
-        return BigInt.asUintN(64, ret);
-    }
-    /**
-     * @param {bigint} v
-     */
-    set lockTime(v) {
-        wasm.transaction_set_lockTime(this.__wbg_ptr, v);
-    }
-    /**
-     * @returns {bigint}
-     */
-    get gas() {
-        const ret = wasm.transaction_gas(this.__wbg_ptr);
-        return BigInt.asUintN(64, ret);
-    }
-    /**
-     * @param {bigint} v
-     */
-    set gas(v) {
-        wasm.transaction_set_gas(this.__wbg_ptr, v);
-    }
-    /**
+     * Returns the transaction ID
      * @returns {string}
      */
-    get subnetworkId() {
+    get id() {
         let deferred1_0;
         let deferred1_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.transaction_get_subnetwork_id_as_hex(retptr, this.__wbg_ptr);
+            wasm.transaction_id(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             deferred1_0 = r0;
@@ -9727,71 +10691,6 @@ class Transaction {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @param {any} js_value
-     */
-    set subnetworkId(js_value) {
-        wasm.transaction_set_subnetwork_id_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
-    }
-    /**
-     * @returns {string}
-     */
-    get payload() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.transaction_get_payload_as_hex_string(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @param {any} js_value
-     */
-    set payload(js_value) {
-        wasm.transaction_set_payload_from_js_value(this.__wbg_ptr, addHeapObject(js_value));
-    }
-    /**
-     * @returns {bigint}
-     */
-    get mass() {
-        const ret = wasm.transaction_get_mass(this.__wbg_ptr);
-        return BigInt.asUintN(64, ret);
-    }
-    /**
-     * @param {bigint} v
-     */
-    set mass(v) {
-        wasm.transaction_set_mass(this.__wbg_ptr, v);
-    }
-    /**
-     * Serializes the transaction to a pure JavaScript Object.
-     * The schema of the JavaScript object is defined by {@link ISerializableTransaction}.
-     * @see {@link ISerializableTransaction}
-     * @returns {ISerializableTransaction}
-     */
-    serializeToObject() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.transaction_serializeToObject(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -9821,6 +10720,49 @@ class Transaction {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Serializes the transaction to a pure JavaScript Object.
+     * The schema of the JavaScript object is defined by {@link ISerializableTransaction}.
+     * @see {@link ISerializableTransaction}
+     * @returns {ISerializableTransaction}
+     */
+    serializeToObject() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.transaction_serializeToObject(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Deserialize the {@link Transaction} Object from a JSON string.
+     * @param {string} json
+     * @returns {Transaction}
+     */
+    static deserializeFromJSON(json) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(json, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.transaction_deserializeFromJSON(retptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return Transaction.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -9873,28 +10815,6 @@ class Transaction {
         }
     }
     /**
-     * Deserialize the {@link Transaction} Object from a JSON string.
-     * @param {string} json
-     * @returns {Transaction}
-     */
-    static deserializeFromJSON(json) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(json, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.transaction_deserializeFromJSON(retptr, ptr0, len0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return Transaction.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
      * Deserialize the {@link Transaction} Object from a "Safe" JSON schema where all `bigint` values are represented as `string`.
      * @param {string} json
      * @returns {Transaction}
@@ -9938,10 +10858,11 @@ class TransactionInput {
 
     toJSON() {
         return {
-            previousOutpoint: this.previousOutpoint,
-            signatureScript: this.signatureScript,
             sequence: this.sequence,
             sigOpCount: this.sigOpCount,
+            computeBudget: this.computeBudget,
+            previousOutpoint: this.previousOutpoint,
+            signatureScript: this.signatureScript,
             utxo: this.utxo,
         };
     }
@@ -9985,6 +10906,45 @@ class TransactionInput {
             wasm.__wbindgen_add_to_stack_pointer(16);
             heap[stack_pointer++] = undefined;
         }
+    }
+    /**
+     * @returns {bigint}
+     */
+    get sequence() {
+        const ret = wasm.transactioninput_get_sequence(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * @param {bigint} sequence
+     */
+    set sequence(sequence) {
+        wasm.transactioninput_set_sequence(this.__wbg_ptr, sequence);
+    }
+    /**
+     * @returns {number}
+     */
+    get sigOpCount() {
+        const ret = wasm.transactioninput_get_sig_op_count(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} sig_op_count
+     */
+    set sigOpCount(sig_op_count) {
+        wasm.transactioninput_set_sig_op_count(this.__wbg_ptr, sig_op_count);
+    }
+    /**
+     * @returns {number}
+     */
+    get computeBudget() {
+        const ret = wasm.transactioninput_get_compute_budget(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} compute_budget
+     */
+    set computeBudget(compute_budget) {
+        wasm.transactioninput_set_compute_budget(this.__wbg_ptr, compute_budget);
     }
     /**
      * @returns {TransactionOutpoint}
@@ -10046,32 +11006,6 @@ class TransactionInput {
         }
     }
     /**
-     * @returns {bigint}
-     */
-    get sequence() {
-        const ret = wasm.transactioninput_get_sequence(this.__wbg_ptr);
-        return BigInt.asUintN(64, ret);
-    }
-    /**
-     * @param {bigint} sequence
-     */
-    set sequence(sequence) {
-        wasm.transactioninput_set_sequence(this.__wbg_ptr, sequence);
-    }
-    /**
-     * @returns {number}
-     */
-    get sigOpCount() {
-        const ret = wasm.transactioninput_get_sig_op_count(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @param {number} sig_op_count
-     */
-    set sigOpCount(sig_op_count) {
-        wasm.transactioninput_set_sig_op_count(this.__wbg_ptr, sig_op_count);
-    }
-    /**
      * @returns {UtxoEntryReference | undefined}
      */
     get utxo() {
@@ -10128,37 +11062,6 @@ class TransactionOutpoint {
         wasm.__wbg_transactionoutpoint_free(ptr, 0);
     }
     /**
-     * @param {Hash} transaction_id
-     * @param {number} index
-     */
-    constructor(transaction_id, index) {
-        _assertClass(transaction_id, Hash);
-        var ptr0 = transaction_id.__destroy_into_raw();
-        const ret = wasm.transactionoutpoint_ctor(ptr0, index);
-        this.__wbg_ptr = ret >>> 0;
-        TransactionOutpointFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-    /**
-     * @returns {string}
-     */
-    getId() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.transactionoutpoint_getId(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
      * @returns {string}
      */
     get transactionId() {
@@ -10178,11 +11081,42 @@ class TransactionOutpoint {
         }
     }
     /**
+     * @param {Hash} transaction_id
+     * @param {number} index
+     */
+    constructor(transaction_id, index) {
+        _assertClass(transaction_id, Hash);
+        var ptr0 = transaction_id.__destroy_into_raw();
+        const ret = wasm.transactionoutpoint_ctor(ptr0, index);
+        this.__wbg_ptr = ret >>> 0;
+        TransactionOutpointFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
      * @returns {number}
      */
     get index() {
         const ret = wasm.transactionoutpoint_index(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * @returns {string}
+     */
+    getId() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.transactionoutpoint_getId(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
     }
 }
 module.exports.TransactionOutpoint = TransactionOutpoint;
@@ -10206,8 +11140,9 @@ class TransactionOutput {
 
     toJSON() {
         return {
-            value: this.value,
+            covenant: this.covenant,
             scriptPublicKey: this.scriptPublicKey,
+            value: this.value,
         };
     }
 
@@ -10231,13 +11166,48 @@ class TransactionOutput {
         wasm.__wbg_transactionoutput_free(ptr, 0);
     }
     /**
+     * @returns {CovenantBinding | undefined}
+     */
+    get covenant() {
+        const ret = wasm.transactionoutput_covenant(this.__wbg_ptr);
+        return ret === 0 ? undefined : CovenantBinding.__wrap(ret);
+    }
+    /**
+     * @param {CovenantBinding} v
+     */
+    set covenant(v) {
+        _assertClass(v, CovenantBinding);
+        var ptr0 = v.__destroy_into_raw();
+        wasm.transactionoutput_set_covenant(this.__wbg_ptr, ptr0);
+    }
+    /**
+     * @returns {ScriptPublicKey}
+     */
+    get scriptPublicKey() {
+        const ret = wasm.transactionoutput_scriptPublicKey(this.__wbg_ptr);
+        return ScriptPublicKey.__wrap(ret);
+    }
+    /**
+     * @param {ScriptPublicKey} v
+     */
+    set scriptPublicKey(v) {
+        _assertClass(v, ScriptPublicKey);
+        wasm.transactionoutput_set_scriptPublicKey(this.__wbg_ptr, v.__wbg_ptr);
+    }
+    /**
      * TransactionOutput constructor
      * @param {bigint} value
      * @param {ScriptPublicKey} script_public_key
+     * @param {CovenantBinding | null} [covenant]
      */
-    constructor(value, script_public_key) {
+    constructor(value, script_public_key, covenant) {
         _assertClass(script_public_key, ScriptPublicKey);
-        const ret = wasm.transactionoutput_ctor(value, script_public_key.__wbg_ptr);
+        let ptr0 = 0;
+        if (!isLikeNone(covenant)) {
+            _assertClass(covenant, CovenantBinding);
+            ptr0 = covenant.__destroy_into_raw();
+        }
+        const ret = wasm.transactionoutput_ctor(value, script_public_key.__wbg_ptr, ptr0);
         this.__wbg_ptr = ret >>> 0;
         TransactionOutputFinalization.register(this, this.__wbg_ptr, this);
         return this;
@@ -10254,20 +11224,6 @@ class TransactionOutput {
      */
     set value(v) {
         wasm.transactionoutput_set_value(this.__wbg_ptr, v);
-    }
-    /**
-     * @returns {ScriptPublicKey}
-     */
-    get scriptPublicKey() {
-        const ret = wasm.transactionoutput_scriptPublicKey(this.__wbg_ptr);
-        return ScriptPublicKey.__wrap(ret);
-    }
-    /**
-     * @param {ScriptPublicKey} v
-     */
-    set scriptPublicKey(v) {
-        _assertClass(v, ScriptPublicKey);
-        wasm.transactionoutput_set_scriptPublicKey(this.__wbg_ptr, v.__wbg_ptr);
     }
 }
 module.exports.TransactionOutput = TransactionOutput;
@@ -10295,10 +11251,10 @@ class TransactionRecord {
             network: this.network,
             note: this.note,
             metadata: this.metadata,
-            value: this.value,
-            blockDaaScore: this.blockDaaScore,
-            binding: this.binding,
             data: this.data,
+            value: this.value,
+            binding: this.binding,
+            blockDaaScore: this.blockDaaScore,
             type: this.type,
         };
     }
@@ -10449,17 +11405,27 @@ class TransactionRecord {
         }
     }
     /**
-     * @returns {bigint}
+     * Check if the transaction record has the given address within the associated UTXO set.
+     * @param {Address} address
+     * @returns {boolean}
      */
-    get value() {
-        const ret = wasm.transactionrecord_value(this.__wbg_ptr);
+    hasAddress(address) {
+        _assertClass(address, Address);
+        const ret = wasm.transactionrecord_hasAddress(this.__wbg_ptr, address.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {ITransactionData}
+     */
+    get data() {
+        const ret = wasm.transactionrecord_data(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
      * @returns {bigint}
      */
-    get blockDaaScore() {
-        const ret = wasm.transactionrecord_blockDaaScore(this.__wbg_ptr);
+    get value() {
+        const ret = wasm.transactionrecord_value(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
@@ -10470,10 +11436,10 @@ class TransactionRecord {
         return takeObject(ret);
     }
     /**
-     * @returns {ITransactionData}
+     * @returns {bigint}
      */
-    get data() {
-        const ret = wasm.transactionrecord_data(this.__wbg_ptr);
+    get blockDaaScore() {
+        const ret = wasm.transactionrecord_blockDaaScore(this.__wbg_ptr);
         return takeObject(ret);
     }
     /**
@@ -10494,16 +11460,6 @@ class TransactionRecord {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
-    }
-    /**
-     * Check if the transaction record has the given address within the associated UTXO set.
-     * @param {Address} address
-     * @returns {boolean}
-     */
-    hasAddress(address) {
-        _assertClass(address, Address);
-        const ret = wasm.transactionrecord_hasAddress(this.__wbg_ptr, address.__wbg_ptr);
-        return ret !== 0;
     }
     /**
      * Serialize the transaction record to a JavaScript object.
@@ -10745,6 +11701,7 @@ class TransactionUtxoEntry {
             scriptPublicKey: this.scriptPublicKey,
             blockDaaScore: this.blockDaaScore,
             isCoinbase: this.isCoinbase,
+            covenantId: this.covenantId,
         };
     }
 
@@ -10821,6 +11778,24 @@ class TransactionUtxoEntry {
     set isCoinbase(arg0) {
         wasm.__wbg_set_transactionutxoentry_isCoinbase(this.__wbg_ptr, arg0);
     }
+    /**
+     * @returns {Hash | undefined}
+     */
+    get covenantId() {
+        const ret = wasm.__wbg_get_transactionutxoentry_covenantId(this.__wbg_ptr);
+        return ret === 0 ? undefined : Hash.__wrap(ret);
+    }
+    /**
+     * @param {Hash | null} [arg0]
+     */
+    set covenantId(arg0) {
+        let ptr0 = 0;
+        if (!isLikeNone(arg0)) {
+            _assertClass(arg0, Hash);
+            ptr0 = arg0.__destroy_into_raw();
+        }
+        wasm.__wbg_set_transactionutxoentry_covenantId(this.__wbg_ptr, ptr0);
+    }
 }
 module.exports.TransactionUtxoEntry = TransactionUtxoEntry;
 
@@ -10850,6 +11825,12 @@ class UserInfoOptions {
         wasm.__wbg_userinfooptions_free(ptr, 0);
     }
     /**
+     * @param {string | null} [value]
+     */
+    set encoding(value) {
+        wasm.userinfooptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    }
+    /**
      * @param {string | null} [encoding]
      */
     constructor(encoding) {
@@ -10871,12 +11852,6 @@ class UserInfoOptions {
     get encoding() {
         const ret = wasm.userinfooptions_encoding(this.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set encoding(value) {
-        wasm.userinfooptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
 }
 module.exports.UserInfoOptions = UserInfoOptions;
@@ -10944,10 +11919,10 @@ class UtxoContext {
 
     toJSON() {
         return {
-            isActive: this.isActive,
             matureLength: this.matureLength,
-            balance: this.balance,
             balanceStrings: this.balanceStrings,
+            isActive: this.isActive,
+            balance: this.balance,
         };
     }
 
@@ -10969,26 +11944,6 @@ class UtxoContext {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_utxocontext_free(ptr, 0);
-    }
-    /**
-     * @param {IUtxoContextArgs} js_value
-     */
-    constructor(js_value) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.utxocontext_ctor(retptr, addHeapObject(js_value));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            UtxoContextFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
     }
     /**
      * Performs a scan of the given addresses and registers them in the context for event notifications.
@@ -11018,13 +11973,6 @@ class UtxoContext {
     clear() {
         const ret = wasm.utxocontext_clear(this.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * @returns {boolean}
-     */
-    get isActive() {
-        const ret = wasm.utxocontext_isActive(this.__wbg_ptr);
-        return ret !== 0;
     }
     /**
      *
@@ -11069,33 +12017,6 @@ class UtxoContext {
         return ret >>> 0;
     }
     /**
-     * Returns pending UTXO entries that are currently managed by the UtxoContext.
-     * @returns {UtxoEntryReference[]}
-     */
-    getPending() {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.utxocontext_getPending(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return takeObject(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Current {@link Balance} of the UtxoContext.
-     * @returns {Balance | undefined}
-     */
-    get balance() {
-        const ret = wasm.utxocontext_balance(this.__wbg_ptr);
-        return ret === 0 ? undefined : Balance.__wrap(ret);
-    }
-    /**
      * Current {@link BalanceStrings} of the UtxoContext.
      * @returns {BalanceStrings | undefined}
      */
@@ -11110,6 +12031,60 @@ class UtxoContext {
                 throw takeObject(r1);
             }
             return r0 === 0 ? undefined : BalanceStrings.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {IUtxoContextArgs} js_value
+     */
+    constructor(js_value) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.utxocontext_ctor(retptr, addHeapObject(js_value));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            UtxoContextFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {boolean}
+     */
+    get isActive() {
+        const ret = wasm.utxocontext_isActive(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * Current {@link Balance} of the UtxoContext.
+     * @returns {Balance | undefined}
+     */
+    get balance() {
+        const ret = wasm.utxocontext_balance(this.__wbg_ptr);
+        return ret === 0 ? undefined : Balance.__wrap(ret);
+    }
+    /**
+     * Returns pending UTXO entries that are currently managed by the UtxoContext.
+     * @returns {UtxoEntryReference[]}
+     */
+    getPending() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.utxocontext_getPending(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -11157,27 +12132,6 @@ class UtxoEntries {
         wasm.__wbg_utxoentries_free(ptr, 0);
     }
     /**
-     * Create a new `UtxoEntries` struct with a set of entries.
-     * @param {any} js_value
-     */
-    constructor(js_value) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.utxoentries_js_ctor(retptr, addHeapObject(js_value));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            UtxoEntriesFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
      * @returns {any}
      */
     get items() {
@@ -11209,6 +12163,27 @@ class UtxoEntries {
         const ret = wasm.utxoentries_amount(this.__wbg_ptr);
         return BigInt.asUintN(64, ret);
     }
+    /**
+     * Create a new `UtxoEntries` struct with a set of entries.
+     * @param {any} js_value
+     */
+    constructor(js_value) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.utxoentries_js_ctor(retptr, addHeapObject(js_value));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            UtxoEntriesFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
 }
 module.exports.UtxoEntries = UtxoEntries;
 
@@ -11238,6 +12213,7 @@ class UtxoEntry {
             scriptPublicKey: this.scriptPublicKey,
             blockDaaScore: this.blockDaaScore,
             isCoinbase: this.isCoinbase,
+            covenantId: this.covenantId,
         };
     }
 
@@ -11348,6 +12324,24 @@ class UtxoEntry {
         wasm.__wbg_set_utxoentry_isCoinbase(this.__wbg_ptr, arg0);
     }
     /**
+     * @returns {Hash | undefined}
+     */
+    get covenantId() {
+        const ret = wasm.__wbg_get_utxoentry_covenantId(this.__wbg_ptr);
+        return ret === 0 ? undefined : Hash.__wrap(ret);
+    }
+    /**
+     * @param {Hash | null} [arg0]
+     */
+    set covenantId(arg0) {
+        let ptr0 = 0;
+        if (!isLikeNone(arg0)) {
+            _assertClass(arg0, Hash);
+            ptr0 = arg0.__destroy_into_raw();
+        }
+        wasm.__wbg_set_utxoentry_covenantId(this.__wbg_ptr, ptr0);
+    }
+    /**
      * @returns {string}
      */
     toString() {
@@ -11388,13 +12382,13 @@ class UtxoEntryReference {
 
     toJSON() {
         return {
-            entry: this.entry,
-            outpoint: this.outpoint,
-            address: this.address,
-            amount: this.amount,
             isCoinbase: this.isCoinbase,
             blockDaaScore: this.blockDaaScore,
             scriptPublicKey: this.scriptPublicKey,
+            entry: this.entry,
+            amount: this.amount,
+            address: this.address,
+            outpoint: this.outpoint,
         };
     }
 
@@ -11418,6 +12412,13 @@ class UtxoEntryReference {
         wasm.__wbg_utxoentryreference_free(ptr, 0);
     }
     /**
+     * @returns {boolean}
+     */
+    get isCoinbase() {
+        const ret = wasm.utxoentryreference_isCoinbase(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string}
      */
     toString() {
@@ -11436,41 +12437,6 @@ class UtxoEntryReference {
         }
     }
     /**
-     * @returns {UtxoEntry}
-     */
-    get entry() {
-        const ret = wasm.utxoentryreference_entry(this.__wbg_ptr);
-        return UtxoEntry.__wrap(ret);
-    }
-    /**
-     * @returns {TransactionOutpoint}
-     */
-    get outpoint() {
-        const ret = wasm.utxoentryreference_outpoint(this.__wbg_ptr);
-        return TransactionOutpoint.__wrap(ret);
-    }
-    /**
-     * @returns {Address | undefined}
-     */
-    get address() {
-        const ret = wasm.utxoentryreference_address(this.__wbg_ptr);
-        return ret === 0 ? undefined : Address.__wrap(ret);
-    }
-    /**
-     * @returns {bigint}
-     */
-    get amount() {
-        const ret = wasm.utxoentryreference_amount(this.__wbg_ptr);
-        return BigInt.asUintN(64, ret);
-    }
-    /**
-     * @returns {boolean}
-     */
-    get isCoinbase() {
-        const ret = wasm.utxoentryreference_isCoinbase(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
      * @returns {bigint}
      */
     get blockDaaScore() {
@@ -11483,6 +12449,34 @@ class UtxoEntryReference {
     get scriptPublicKey() {
         const ret = wasm.utxoentryreference_scriptPublicKey(this.__wbg_ptr);
         return ScriptPublicKey.__wrap(ret);
+    }
+    /**
+     * @returns {UtxoEntry}
+     */
+    get entry() {
+        const ret = wasm.utxoentryreference_entry(this.__wbg_ptr);
+        return UtxoEntry.__wrap(ret);
+    }
+    /**
+     * @returns {bigint}
+     */
+    get amount() {
+        const ret = wasm.utxoentryreference_amount(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * @returns {Address | undefined}
+     */
+    get address() {
+        const ret = wasm.utxoentryreference_address(this.__wbg_ptr);
+        return ret === 0 ? undefined : Address.__wrap(ret);
+    }
+    /**
+     * @returns {TransactionOutpoint}
+     */
+    get outpoint() {
+        const ret = wasm.utxoentryreference_outpoint(this.__wbg_ptr);
+        return TransactionOutpoint.__wrap(ret);
     }
 }
 module.exports.UtxoEntryReference = UtxoEntryReference;
@@ -11508,8 +12502,8 @@ class UtxoProcessor {
 
     toJSON() {
         return {
-            rpc: this.rpc,
             networkId: this.networkId,
+            rpc: this.rpc,
             isActive: this.isActive,
         };
     }
@@ -11532,6 +12526,22 @@ class UtxoProcessor {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_utxoprocessor_free(ptr, 0);
+    }
+    /**
+     * Stops the UtxoProcessor and ends processing UTXO and other notifications.
+     * @returns {Promise<void>}
+     */
+    stop() {
+        const ret = wasm.utxoprocessor_stop(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Starts the UtxoProcessor and begins processing UTXO and other notifications.
+     * @returns {Promise<void>}
+     */
+    start() {
+        const ret = wasm.utxoprocessor_start(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * @param {string | UtxoProcessorNotificationCallback} event
@@ -11566,54 +12576,6 @@ class UtxoProcessor {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
-    }
-    /**
-     * UtxoProcessor constructor.
-     *
-     *
-     *
-     * @see {@link IUtxoProcessorArgs}
-     * @param {IUtxoProcessorArgs} js_value
-     */
-    constructor(js_value) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.utxoprocessor_ctor(retptr, addHeapObject(js_value));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            UtxoProcessorFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Starts the UtxoProcessor and begins processing UTXO and other notifications.
-     * @returns {Promise<void>}
-     */
-    start() {
-        const ret = wasm.utxoprocessor_start(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * Stops the UtxoProcessor and ends processing UTXO and other notifications.
-     * @returns {Promise<void>}
-     */
-    stop() {
-        const ret = wasm.utxoprocessor_stop(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @returns {RpcClient}
-     */
-    get rpc() {
-        const ret = wasm.utxoprocessor_rpc(this.__wbg_ptr);
-        return RpcClient.__wrap(ret);
     }
     /**
      * @returns {string | undefined}
@@ -11652,11 +12614,38 @@ class UtxoProcessor {
         }
     }
     /**
-     * @returns {boolean}
+     * @returns {RpcClient}
      */
-    get isActive() {
-        const ret = wasm.utxoprocessor_isActive(this.__wbg_ptr);
-        return ret !== 0;
+    get rpc() {
+        const ret = wasm.utxoprocessor_rpc(this.__wbg_ptr);
+        return RpcClient.__wrap(ret);
+    }
+    /**
+     *
+     * Set the user transaction maturity period DAA score for a given network.
+     * This controls the DAA period after which the user transactions are considered mature
+     * and the wallet subsystem emits the transaction maturity event.
+     *
+     * @see {@link TransactionRecord}
+     * @see {@link IUtxoProcessorEvent}
+     *
+     * @category Wallet SDK
+     * @param {NetworkId | string} network_id
+     * @param {bigint} value
+     */
+    static setUserTransactionMaturityDAA(network_id, value) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.utxoprocessor_setUserTransactionMaturityDAA(retptr, addBorrowedObject(network_id), value);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
     }
     /**
      *
@@ -11686,31 +12675,36 @@ class UtxoProcessor {
         }
     }
     /**
+     * UtxoProcessor constructor.
      *
-     * Set the user transaction maturity period DAA score for a given network.
-     * This controls the DAA period after which the user transactions are considered mature
-     * and the wallet subsystem emits the transaction maturity event.
      *
-     * @see {@link TransactionRecord}
-     * @see {@link IUtxoProcessorEvent}
      *
-     * @category Wallet SDK
-     * @param {NetworkId | string} network_id
-     * @param {bigint} value
+     * @see {@link IUtxoProcessorArgs}
+     * @param {IUtxoProcessorArgs} js_value
      */
-    static setUserTransactionMaturityDAA(network_id, value) {
+    constructor(js_value) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.utxoprocessor_setUserTransactionMaturityDAA(retptr, addBorrowedObject(network_id), value);
+            wasm.utxoprocessor_ctor(retptr, addHeapObject(js_value));
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            if (r1) {
-                throw takeObject(r0);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
             }
+            this.__wbg_ptr = r0 >>> 0;
+            UtxoProcessorFinalization.register(this, this.__wbg_ptr, this);
+            return this;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
         }
+    }
+    /**
+     * @returns {boolean}
+     */
+    get isActive() {
+        const ret = wasm.utxoprocessor_isActive(this.__wbg_ptr);
+        return ret !== 0;
     }
 }
 module.exports.UtxoProcessor = UtxoProcessor;
@@ -11757,10 +12751,10 @@ class Wallet {
 
     toJSON() {
         return {
+            descriptor: this.descriptor,
             rpc: this.rpc,
             isOpen: this.isOpen,
             isSynced: this.isSynced,
-            descriptor: this.descriptor,
         };
     }
 
@@ -11784,37 +12778,6 @@ class Wallet {
         wasm.__wbg_wallet_free(ptr, 0);
     }
     /**
-     * Ping backend
-     * @see {@link IBatchRequest} {@link IBatchResponse}
-     * @throws `string` in case of an error.
-     * @param {IBatchRequest} request
-     * @returns {Promise<IBatchResponse>}
-     */
-    batch(request) {
-        const ret = wasm.wallet_batch(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IFlushRequest} {@link IFlushResponse}
-     * @throws `string` in case of an error.
-     * @param {IFlushRequest} request
-     * @returns {Promise<IFlushResponse>}
-     */
-    flush(request) {
-        const ret = wasm.wallet_flush(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IRetainContextRequest} {@link IRetainContextResponse}
-     * @throws `string` in case of an error.
-     * @param {IRetainContextRequest} request
-     * @returns {Promise<IRetainContextResponse>}
-     */
-    retainContext(request) {
-        const ret = wasm.wallet_retainContext(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
      * @see {@link IGetStatusRequest} {@link IGetStatusResponse}
      * @throws `string` in case of an error.
      * @param {IGetStatusRequest} request
@@ -11822,26 +12785,6 @@ class Wallet {
      */
     getStatus(request) {
         const ret = wasm.wallet_getStatus(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IWalletEnumerateRequest} {@link IWalletEnumerateResponse}
-     * @throws `string` in case of an error.
-     * @param {IWalletEnumerateRequest} request
-     * @returns {Promise<IWalletEnumerateResponse>}
-     */
-    walletEnumerate(request) {
-        const ret = wasm.wallet_walletEnumerate(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IWalletCreateRequest} {@link IWalletCreateResponse}
-     * @throws `string` in case of an error.
-     * @param {IWalletCreateRequest} request
-     * @returns {Promise<IWalletCreateResponse>}
-     */
-    walletCreate(request) {
-        const ret = wasm.wallet_walletCreate(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -11855,13 +12798,13 @@ class Wallet {
         return takeObject(ret);
     }
     /**
-     * @see {@link IWalletReloadRequest} {@link IWalletReloadResponse}
+     * @see {@link IAccountsGetRequest} {@link IAccountsGetResponse}
      * @throws `string` in case of an error.
-     * @param {IWalletReloadRequest} request
-     * @returns {Promise<IWalletReloadResponse>}
+     * @param {IAccountsGetRequest} request
+     * @returns {Promise<IAccountsGetResponse>}
      */
-    walletReload(request) {
-        const ret = wasm.wallet_walletReload(this.__wbg_ptr, addHeapObject(request));
+    accountsGet(request) {
+        const ret = wasm.wallet_accountsGet(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -11875,13 +12818,23 @@ class Wallet {
         return takeObject(ret);
     }
     /**
-     * @see {@link IWalletChangeSecretRequest} {@link IWalletChangeSecretResponse}
+     * @see {@link IAccountsSendRequest} {@link IAccountsSendResponse}
      * @throws `string` in case of an error.
-     * @param {IWalletChangeSecretRequest} request
-     * @returns {Promise<IWalletChangeSecretResponse>}
+     * @param {IAccountsSendRequest} request
+     * @returns {Promise<IAccountsSendResponse>}
      */
-    walletChangeSecret(request) {
-        const ret = wasm.wallet_walletChangeSecret(this.__wbg_ptr, addHeapObject(request));
+    accountsSend(request) {
+        const ret = wasm.wallet_accountsSend(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IWalletCreateRequest} {@link IWalletCreateResponse}
+     * @throws `string` in case of an error.
+     * @param {IWalletCreateRequest} request
+     * @returns {Promise<IWalletCreateResponse>}
+     */
+    walletCreate(request) {
+        const ret = wasm.wallet_walletCreate(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -11905,13 +12858,173 @@ class Wallet {
         return takeObject(ret);
     }
     /**
-     * @see {@link IPrvKeyDataEnumerateRequest} {@link IPrvKeyDataEnumerateResponse}
+     * @see {@link IWalletReloadRequest} {@link IWalletReloadResponse}
      * @throws `string` in case of an error.
-     * @param {IPrvKeyDataEnumerateRequest} request
-     * @returns {Promise<IPrvKeyDataEnumerateResponse>}
+     * @param {IWalletReloadRequest} request
+     * @returns {Promise<IWalletReloadResponse>}
      */
-    prvKeyDataEnumerate(request) {
-        const ret = wasm.wallet_prvKeyDataEnumerate(this.__wbg_ptr, addHeapObject(request));
+    walletReload(request) {
+        const ret = wasm.wallet_walletReload(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IRetainContextRequest} {@link IRetainContextResponse}
+     * @throws `string` in case of an error.
+     * @param {IRetainContextRequest} request
+     * @returns {Promise<IRetainContextResponse>}
+     */
+    retainContext(request) {
+        const ret = wasm.wallet_retainContext(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsCreateRequest} {@link IAccountsCreateResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsCreateRequest} request
+     * @returns {Promise<IAccountsCreateResponse>}
+     */
+    accountsCreate(request) {
+        const ret = wasm.wallet_accountsCreate(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsImportRequest} {@link IAccountsImportResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsImportRequest} request
+     * @returns {Promise<IAccountsImportResponse>}
+     */
+    accountsImport(request) {
+        const ret = wasm.wallet_accountsImport(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsRenameRequest} {@link IAccountsRenameResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsRenameRequest} request
+     * @returns {Promise<IAccountsRenameResponse>}
+     */
+    accountsRename(request) {
+        const ret = wasm.wallet_accountsRename(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IPrvKeyDataGetRequest} {@link IPrvKeyDataGetResponse}
+     * @throws `string` in case of an error.
+     * @param {IPrvKeyDataGetRequest} request
+     * @returns {Promise<IPrvKeyDataGetResponse>}
+     */
+    prvKeyDataGet(request) {
+        const ret = wasm.wallet_prvKeyDataGet(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IWalletEnumerateRequest} {@link IWalletEnumerateResponse}
+     * @throws `string` in case of an error.
+     * @param {IWalletEnumerateRequest} request
+     * @returns {Promise<IWalletEnumerateResponse>}
+     */
+    walletEnumerate(request) {
+        const ret = wasm.wallet_walletEnumerate(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsActivateRequest} {@link IAccountsActivateResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsActivateRequest} request
+     * @returns {Promise<IAccountsActivateResponse>}
+     */
+    accountsActivate(request) {
+        const ret = wasm.wallet_accountsActivate(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsEstimateRequest} {@link IAccountsEstimateResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsEstimateRequest} request
+     * @returns {Promise<IAccountsEstimateResponse>}
+     */
+    accountsEstimate(request) {
+        const ret = wasm.wallet_accountsEstimate(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsTransferRequest} {@link IAccountsTransferResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsTransferRequest} request
+     * @returns {Promise<IAccountsTransferResponse>}
+     */
+    accountsTransfer(request) {
+        const ret = wasm.wallet_accountsTransfer(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IFeeRateEstimateRequest} {@link IFeeRateEstimateResponse}
+     * @throws `string` in case of an error.
+     * @param {IFeeRateEstimateRequest} request
+     * @returns {Promise<IFeeRateEstimateResponse>}
+     */
+    feeRateEstimate(request) {
+        const ret = wasm.wallet_feeRateEstimate(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsDiscoveryRequest} {@link IAccountsDiscoveryResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsDiscoveryRequest} request
+     * @returns {Promise<IAccountsDiscoveryResponse>}
+     */
+    accountsDiscovery(request) {
+        const ret = wasm.wallet_accountsDiscovery(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsEnumerateRequest} {@link IAccountsEnumerateResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsEnumerateRequest} request
+     * @returns {Promise<IAccountsEnumerateResponse>}
+     */
+    accountsEnumerate(request) {
+        const ret = wasm.wallet_accountsEnumerate(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsGetUtxosRequest} {@link IAccountsGetUtxosResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsGetUtxosRequest} request
+     * @returns {Promise<IAccountsGetUtxosResponse>}
+     */
+    accountsGetUtxos(request) {
+        const ret = wasm.wallet_accountsGetUtxos(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsPskbSendRequest} {@link IAccountsPskbSendResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsPskbSendRequest} request
+     * @returns {Promise<IAccountsPskbSendResponse>}
+     */
+    accountsPskbSend(request) {
+        const ret = wasm.wallet_accountsPskbSend(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsPskbSignRequest} {@link IAccountsPskbSignResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsPskbSignRequest} request
+     * @returns {Promise<IAccountsPskbSignResponse>}
+     */
+    accountsPskbSign(request) {
+        const ret = wasm.wallet_accountsPskbSign(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsDeactivateRequest} {@link IAccountsDeactivateResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsDeactivateRequest} request
+     * @returns {Promise<IAccountsDeactivateResponse>}
+     */
+    accountsDeactivate(request) {
+        const ret = wasm.wallet_accountsDeactivate(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -11935,183 +13048,13 @@ class Wallet {
         return takeObject(ret);
     }
     /**
-     * @see {@link IPrvKeyDataGetRequest} {@link IPrvKeyDataGetResponse}
+     * @see {@link IWalletChangeSecretRequest} {@link IWalletChangeSecretResponse}
      * @throws `string` in case of an error.
-     * @param {IPrvKeyDataGetRequest} request
-     * @returns {Promise<IPrvKeyDataGetResponse>}
+     * @param {IWalletChangeSecretRequest} request
+     * @returns {Promise<IWalletChangeSecretResponse>}
      */
-    prvKeyDataGet(request) {
-        const ret = wasm.wallet_prvKeyDataGet(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsEnumerateRequest} {@link IAccountsEnumerateResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsEnumerateRequest} request
-     * @returns {Promise<IAccountsEnumerateResponse>}
-     */
-    accountsEnumerate(request) {
-        const ret = wasm.wallet_accountsEnumerate(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsRenameRequest} {@link IAccountsRenameResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsRenameRequest} request
-     * @returns {Promise<IAccountsRenameResponse>}
-     */
-    accountsRename(request) {
-        const ret = wasm.wallet_accountsRename(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsDiscoveryRequest} {@link IAccountsDiscoveryResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsDiscoveryRequest} request
-     * @returns {Promise<IAccountsDiscoveryResponse>}
-     */
-    accountsDiscovery(request) {
-        const ret = wasm.wallet_accountsDiscovery(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsCreateRequest} {@link IAccountsCreateResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsCreateRequest} request
-     * @returns {Promise<IAccountsCreateResponse>}
-     */
-    accountsCreate(request) {
-        const ret = wasm.wallet_accountsCreate(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsEnsureDefaultRequest} {@link IAccountsEnsureDefaultResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsEnsureDefaultRequest} request
-     * @returns {Promise<IAccountsEnsureDefaultResponse>}
-     */
-    accountsEnsureDefault(request) {
-        const ret = wasm.wallet_accountsEnsureDefault(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsImportRequest} {@link IAccountsImportResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsImportRequest} request
-     * @returns {Promise<IAccountsImportResponse>}
-     */
-    accountsImport(request) {
-        const ret = wasm.wallet_accountsImport(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsActivateRequest} {@link IAccountsActivateResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsActivateRequest} request
-     * @returns {Promise<IAccountsActivateResponse>}
-     */
-    accountsActivate(request) {
-        const ret = wasm.wallet_accountsActivate(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsDeactivateRequest} {@link IAccountsDeactivateResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsDeactivateRequest} request
-     * @returns {Promise<IAccountsDeactivateResponse>}
-     */
-    accountsDeactivate(request) {
-        const ret = wasm.wallet_accountsDeactivate(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsGetRequest} {@link IAccountsGetResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsGetRequest} request
-     * @returns {Promise<IAccountsGetResponse>}
-     */
-    accountsGet(request) {
-        const ret = wasm.wallet_accountsGet(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsCreateNewAddressRequest} {@link IAccountsCreateNewAddressResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsCreateNewAddressRequest} request
-     * @returns {Promise<IAccountsCreateNewAddressResponse>}
-     */
-    accountsCreateNewAddress(request) {
-        const ret = wasm.wallet_accountsCreateNewAddress(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsSendRequest} {@link IAccountsSendResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsSendRequest} request
-     * @returns {Promise<IAccountsSendResponse>}
-     */
-    accountsSend(request) {
-        const ret = wasm.wallet_accountsSend(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsPskbSignRequest} {@link IAccountsPskbSignResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsPskbSignRequest} request
-     * @returns {Promise<IAccountsPskbSignResponse>}
-     */
-    accountsPskbSign(request) {
-        const ret = wasm.wallet_accountsPskbSign(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsPskbBroadcastRequest} {@link IAccountsPskbBroadcastResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsPskbBroadcastRequest} request
-     * @returns {Promise<IAccountsPskbBroadcastResponse>}
-     */
-    accountsPskbBroadcast(request) {
-        const ret = wasm.wallet_accountsPskbBroadcast(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsPskbSendRequest} {@link IAccountsPskbSendResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsPskbSendRequest} request
-     * @returns {Promise<IAccountsPskbSendResponse>}
-     */
-    accountsPskbSend(request) {
-        const ret = wasm.wallet_accountsPskbSend(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsGetUtxosRequest} {@link IAccountsGetUtxosResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsGetUtxosRequest} request
-     * @returns {Promise<IAccountsGetUtxosResponse>}
-     */
-    accountsGetUtxos(request) {
-        const ret = wasm.wallet_accountsGetUtxos(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsTransferRequest} {@link IAccountsTransferResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsTransferRequest} request
-     * @returns {Promise<IAccountsTransferResponse>}
-     */
-    accountsTransfer(request) {
-        const ret = wasm.wallet_accountsTransfer(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link IAccountsEstimateRequest} {@link IAccountsEstimateResponse}
-     * @throws `string` in case of an error.
-     * @param {IAccountsEstimateRequest} request
-     * @returns {Promise<IAccountsEstimateResponse>}
-     */
-    accountsEstimate(request) {
-        const ret = wasm.wallet_accountsEstimate(this.__wbg_ptr, addHeapObject(request));
+    walletChangeSecret(request) {
+        const ret = wasm.wallet_walletChangeSecret(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -12125,23 +13068,13 @@ class Wallet {
         return takeObject(ret);
     }
     /**
-     * @see {@link ITransactionsReplaceNoteRequest} {@link ITransactionsReplaceNoteResponse}
+     * @see {@link IAccountsCommitRevealRequest} {@link IAccountsCommitRevealResponse}
      * @throws `string` in case of an error.
-     * @param {ITransactionsReplaceNoteRequest} request
-     * @returns {Promise<ITransactionsReplaceNoteResponse>}
+     * @param {IAccountsCommitRevealRequest} request
+     * @returns {Promise<IAccountsCommitRevealResponse>}
      */
-    transactionsReplaceNote(request) {
-        const ret = wasm.wallet_transactionsReplaceNote(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
-     * @see {@link ITransactionsReplaceMetadataRequest} {@link ITransactionsReplaceMetadataResponse}
-     * @throws `string` in case of an error.
-     * @param {ITransactionsReplaceMetadataRequest} request
-     * @returns {Promise<ITransactionsReplaceMetadataResponse>}
-     */
-    transactionsReplaceMetadata(request) {
-        const ret = wasm.wallet_transactionsReplaceMetadata(this.__wbg_ptr, addHeapObject(request));
+    accountsCommitReveal(request) {
+        const ret = wasm.wallet_accountsCommitReveal(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -12155,16 +13088,6 @@ class Wallet {
         return takeObject(ret);
     }
     /**
-     * @see {@link IFeeRateEstimateRequest} {@link IFeeRateEstimateResponse}
-     * @throws `string` in case of an error.
-     * @param {IFeeRateEstimateRequest} request
-     * @returns {Promise<IFeeRateEstimateResponse>}
-     */
-    feeRateEstimate(request) {
-        const ret = wasm.wallet_feeRateEstimate(this.__wbg_ptr, addHeapObject(request));
-        return takeObject(ret);
-    }
-    /**
      * @see {@link IFeeRatePollerEnableRequest} {@link IFeeRatePollerEnableResponse}
      * @throws `string` in case of an error.
      * @param {IFeeRatePollerEnableRequest} request
@@ -12172,6 +13095,36 @@ class Wallet {
      */
     feeRatePollerEnable(request) {
         const ret = wasm.wallet_feeRatePollerEnable(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IPrvKeyDataEnumerateRequest} {@link IPrvKeyDataEnumerateResponse}
+     * @throws `string` in case of an error.
+     * @param {IPrvKeyDataEnumerateRequest} request
+     * @returns {Promise<IPrvKeyDataEnumerateResponse>}
+     */
+    prvKeyDataEnumerate(request) {
+        const ret = wasm.wallet_prvKeyDataEnumerate(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsEnsureDefaultRequest} {@link IAccountsEnsureDefaultResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsEnsureDefaultRequest} request
+     * @returns {Promise<IAccountsEnsureDefaultResponse>}
+     */
+    accountsEnsureDefault(request) {
+        const ret = wasm.wallet_accountsEnsureDefault(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsPskbBroadcastRequest} {@link IAccountsPskbBroadcastResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsPskbBroadcastRequest} request
+     * @returns {Promise<IAccountsPskbBroadcastResponse>}
+     */
+    accountsPskbBroadcast(request) {
+        const ret = wasm.wallet_accountsPskbBroadcast(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -12185,13 +13138,23 @@ class Wallet {
         return takeObject(ret);
     }
     /**
-     * @see {@link IAccountsCommitRevealRequest} {@link IAccountsCommitRevealResponse}
+     * @see {@link ITransactionsReplaceNoteRequest} {@link ITransactionsReplaceNoteResponse}
      * @throws `string` in case of an error.
-     * @param {IAccountsCommitRevealRequest} request
-     * @returns {Promise<IAccountsCommitRevealResponse>}
+     * @param {ITransactionsReplaceNoteRequest} request
+     * @returns {Promise<ITransactionsReplaceNoteResponse>}
      */
-    accountsCommitReveal(request) {
-        const ret = wasm.wallet_accountsCommitReveal(this.__wbg_ptr, addHeapObject(request));
+    transactionsReplaceNote(request) {
+        const ret = wasm.wallet_transactionsReplaceNote(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IAccountsCreateNewAddressRequest} {@link IAccountsCreateNewAddressResponse}
+     * @throws `string` in case of an error.
+     * @param {IAccountsCreateNewAddressRequest} request
+     * @returns {Promise<IAccountsCreateNewAddressResponse>}
+     */
+    accountsCreateNewAddress(request) {
+        const ret = wasm.wallet_accountsCreateNewAddress(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
     }
     /**
@@ -12203,6 +13166,84 @@ class Wallet {
     accountsCommitRevealManual(request) {
         const ret = wasm.wallet_accountsCommitRevealManual(this.__wbg_ptr, addHeapObject(request));
         return takeObject(ret);
+    }
+    /**
+     * @see {@link ITransactionsReplaceMetadataRequest} {@link ITransactionsReplaceMetadataResponse}
+     * @throws `string` in case of an error.
+     * @param {ITransactionsReplaceMetadataRequest} request
+     * @returns {Promise<ITransactionsReplaceMetadataResponse>}
+     */
+    transactionsReplaceMetadata(request) {
+        const ret = wasm.wallet_transactionsReplaceMetadata(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * Ping backend
+     * @see {@link IBatchRequest} {@link IBatchResponse}
+     * @throws `string` in case of an error.
+     * @param {IBatchRequest} request
+     * @returns {Promise<IBatchResponse>}
+     */
+    batch(request) {
+        const ret = wasm.wallet_batch(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @see {@link IFlushRequest} {@link IFlushResponse}
+     * @throws `string` in case of an error.
+     * @param {IFlushRequest} request
+     * @returns {Promise<IFlushResponse>}
+     */
+    flush(request) {
+        const ret = wasm.wallet_flush(this.__wbg_ptr, addHeapObject(request));
+        return takeObject(ret);
+    }
+    /**
+     * @returns {Promise<void>}
+     */
+    disconnect() {
+        const ret = wasm.wallet_disconnect(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {Promise<void>}
+     */
+    stop() {
+        const ret = wasm.wallet_stop(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {Promise<void>}
+     */
+    start() {
+        const ret = wasm.wallet_start(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Check if a wallet with a given name exists.
+     * @param {string | null} [name]
+     * @returns {Promise<boolean>}
+     */
+    exists(name) {
+        var ptr0 = isLikeNone(name) ? 0 : passStringToWasm0(name, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wallet_exists(this.__wbg_ptr, ptr0, len0);
+        return takeObject(ret);
+    }
+    /**
+     * @param {IConnectOptions | undefined | null} [args]
+     * @returns {Promise<void>}
+     */
+    connect(args) {
+        const ret = wasm.wallet_connect(this.__wbg_ptr, isLikeNone(args) ? 0 : addHeapObject(args));
+        return takeObject(ret);
+    }
+    /**
+     * @returns {WalletDescriptor | undefined}
+     */
+    get descriptor() {
+        const ret = wasm.wallet_descriptor(this.__wbg_ptr);
+        return ret === 0 ? undefined : WalletDescriptor.__wrap(ret);
     }
     /**
      * @param {IWalletConfig} config
@@ -12225,76 +13266,20 @@ class Wallet {
         }
     }
     /**
-     * @returns {RpcClient}
+     * @param {NetworkId | string} network_id
      */
-    get rpc() {
-        const ret = wasm.wallet_rpc(this.__wbg_ptr);
-        return RpcClient.__wrap(ret);
-    }
-    /**
-     * @remarks This is a local property indicating
-     * if the wallet is currently open.
-     * @returns {boolean}
-     */
-    get isOpen() {
-        const ret = wasm.wallet_isOpen(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * @remarks This is a local property indicating
-     * if the node is currently synced.
-     * @returns {boolean}
-     */
-    get isSynced() {
-        const ret = wasm.wallet_isSynced(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * @returns {WalletDescriptor | undefined}
-     */
-    get descriptor() {
-        const ret = wasm.wallet_descriptor(this.__wbg_ptr);
-        return ret === 0 ? undefined : WalletDescriptor.__wrap(ret);
-    }
-    /**
-     * Check if a wallet with a given name exists.
-     * @param {string | null} [name]
-     * @returns {Promise<boolean>}
-     */
-    exists(name) {
-        var ptr0 = isLikeNone(name) ? 0 : passStringToWasm0(name, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-        var len0 = WASM_VECTOR_LEN;
-        const ret = wasm.wallet_exists(this.__wbg_ptr, ptr0, len0);
-        return takeObject(ret);
-    }
-    /**
-     * @returns {Promise<void>}
-     */
-    start() {
-        const ret = wasm.wallet_start(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @returns {Promise<void>}
-     */
-    stop() {
-        const ret = wasm.wallet_stop(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {IConnectOptions | undefined | null} [args]
-     * @returns {Promise<void>}
-     */
-    connect(args) {
-        const ret = wasm.wallet_connect(this.__wbg_ptr, isLikeNone(args) ? 0 : addHeapObject(args));
-        return takeObject(ret);
-    }
-    /**
-     * @returns {Promise<void>}
-     */
-    disconnect() {
-        const ret = wasm.wallet_disconnect(this.__wbg_ptr);
-        return takeObject(ret);
+    setNetworkId(network_id) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.wallet_setNetworkId(retptr, this.__wbg_ptr, addHeapObject(network_id));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
     }
     /**
      * @param {string | WalletNotificationCallback} event
@@ -12331,20 +13316,29 @@ class Wallet {
         }
     }
     /**
-     * @param {NetworkId | string} network_id
+     * @returns {RpcClient}
      */
-    setNetworkId(network_id) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.wallet_setNetworkId(retptr, this.__wbg_ptr, addHeapObject(network_id));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            if (r1) {
-                throw takeObject(r0);
-            }
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
+    get rpc() {
+        const ret = wasm.wallet_rpc(this.__wbg_ptr);
+        return RpcClient.__wrap(ret);
+    }
+    /**
+     * @remarks This is a local property indicating
+     * if the wallet is currently open.
+     * @returns {boolean}
+     */
+    get isOpen() {
+        const ret = wasm.wallet_isOpen(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @remarks This is a local property indicating
+     * if the node is currently synced.
+     * @returns {boolean}
+     */
+    get isSynced() {
+        const ret = wasm.wallet_isSynced(this.__wbg_ptr);
+        return ret !== 0;
     }
 }
 module.exports.Wallet = Wallet;
@@ -12474,6 +13468,12 @@ class WasiOptions {
         wasm.__wbg_wasioptions_free(ptr, 0);
     }
     /**
+     * @param {object} value
+     */
+    set preopens(value) {
+        wasm.wasioptions_set_preopens(this.__wbg_ptr, addHeapObject(value));
+    }
+    /**
      * @param {any[] | null | undefined} args
      * @param {object | null | undefined} env
      * @param {object} preopens
@@ -12485,6 +13485,13 @@ class WasiOptions {
         this.__wbg_ptr = ret >>> 0;
         WasiOptionsFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * @returns {object | undefined}
+     */
+    get env() {
+        const ret = wasm.wasioptions_env(this.__wbg_ptr);
+        return takeObject(ret);
     }
     /**
      * @param {object} preopens
@@ -12514,21 +13521,6 @@ class WasiOptions {
         }
     }
     /**
-     * @param {any[] | null} [value]
-     */
-    set args(value) {
-        var ptr0 = isLikeNone(value) ? 0 : passArrayJsValueToWasm0(value, wasm.__wbindgen_export_1);
-        var len0 = WASM_VECTOR_LEN;
-        wasm.wasioptions_set_args(this.__wbg_ptr, ptr0, len0);
-    }
-    /**
-     * @returns {object | undefined}
-     */
-    get env() {
-        const ret = wasm.wasioptions_env(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
      * @param {object | null} [value]
      */
     set env(value) {
@@ -12542,10 +13534,12 @@ class WasiOptions {
         return takeObject(ret);
     }
     /**
-     * @param {object} value
+     * @param {any[] | null} [value]
      */
-    set preopens(value) {
-        wasm.wasioptions_set_preopens(this.__wbg_ptr, addHeapObject(value));
+    set args(value) {
+        var ptr0 = isLikeNone(value) ? 0 : passArrayJsValueToWasm0(value, wasm.__wbindgen_export_1);
+        var len0 = WASM_VECTOR_LEN;
+        wasm.wasioptions_set_args(this.__wbg_ptr, ptr0, len0);
     }
 }
 module.exports.WasiOptions = WasiOptions;
@@ -12568,6 +13562,12 @@ class WriteFileSyncOptions {
         wasm.__wbg_writefilesyncoptions_free(ptr, 0);
     }
     /**
+     * @param {string | null} [value]
+     */
+    set encoding(value) {
+        wasm.writefilesyncoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
+    }
+    /**
      * @param {string | null} [encoding]
      * @param {string | null} [flag]
      * @param {number | null} [mode]
@@ -12581,28 +13581,9 @@ class WriteFileSyncOptions {
     /**
      * @returns {string | undefined}
      */
-    get encoding() {
-        const ret = wasm.writefilesyncoptions_encoding(this.__wbg_ptr);
-        return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set encoding(value) {
-        wasm.writefilesyncoptions_set_encoding(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
-    }
-    /**
-     * @returns {string | undefined}
-     */
     get flag() {
         const ret = wasm.writefilesyncoptions_flag(this.__wbg_ptr);
         return takeObject(ret);
-    }
-    /**
-     * @param {string | null} [value]
-     */
-    set flag(value) {
-        wasm.writefilesyncoptions_set_flag(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
      * @returns {number | undefined}
@@ -12610,6 +13591,19 @@ class WriteFileSyncOptions {
     get mode() {
         const ret = wasm.writefilesyncoptions_mode(this.__wbg_ptr);
         return ret === 0x100000001 ? undefined : ret;
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    get encoding() {
+        const ret = wasm.writefilesyncoptions_encoding(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @param {string | null} [value]
+     */
+    set flag(value) {
+        wasm.writefilesyncoptions_set_flag(this.__wbg_ptr, isLikeNone(value) ? 0 : addHeapObject(value));
     }
     /**
      * @param {number | null} [value]
@@ -12636,30 +13630,6 @@ class WriteStream {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_writestream_free(ptr, 0);
-    }
-    /**
-     * @param {Function} listener
-     * @returns {any}
-     */
-    add_listener_with_open(listener) {
-        try {
-            const ret = wasm.writestream_add_listener_with_open(this.__wbg_ptr, addBorrowedObject(listener));
-            return takeObject(ret);
-        } finally {
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * @param {Function} listener
-     * @returns {any}
-     */
-    add_listener_with_close(listener) {
-        try {
-            const ret = wasm.writestream_add_listener_with_close(this.__wbg_ptr, addBorrowedObject(listener));
-            return takeObject(ret);
-        } finally {
-            heap[stack_pointer++] = undefined;
-        }
     }
     /**
      * @param {Function} listener
@@ -12704,6 +13674,30 @@ class WriteStream {
     once_with_close(listener) {
         try {
             const ret = wasm.writestream_once_with_close(this.__wbg_ptr, addBorrowedObject(listener));
+            return takeObject(ret);
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {Function} listener
+     * @returns {any}
+     */
+    add_listener_with_open(listener) {
+        try {
+            const ret = wasm.writestream_add_listener_with_open(this.__wbg_ptr, addBorrowedObject(listener));
+            return takeObject(ret);
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {Function} listener
+     * @returns {any}
+     */
+    add_listener_with_close(listener) {
+        try {
+            const ret = wasm.writestream_add_listener_with_close(this.__wbg_ptr, addBorrowedObject(listener));
             return takeObject(ret);
         } finally {
             heap[stack_pointer++] = undefined;
@@ -12794,47 +13788,6 @@ class XOnlyPublicKey {
         wasm.__wbg_xonlypublickey_free(ptr, 0);
     }
     /**
-     * @param {string} key
-     */
-    constructor(key) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.xonlypublickey_try_new(retptr, ptr0, len0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            XOnlyPublicKeyFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    toString() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xonlypublickey_toString(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
      * Get the [`Address`] of this XOnlyPublicKey.
      * Receives a [`NetworkType`] to determine the prefix of the address.
      * JavaScript: `let address = xOnlyPublicKey.toAddress(NetworkType.MAINNET);`.
@@ -12845,29 +13798,6 @@ class XOnlyPublicKey {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.xonlypublickey_toAddress(retptr, this.__wbg_ptr, addBorrowedObject(network));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return Address.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            heap[stack_pointer++] = undefined;
-        }
-    }
-    /**
-     * Get `ECDSA` [`Address`] of this XOnlyPublicKey.
-     * Receives a [`NetworkType`] to determine the prefix of the address.
-     * JavaScript: `let address = xOnlyPublicKey.toAddress(NetworkType.MAINNET);`.
-     * @param {NetworkType | NetworkId | string} network
-     * @returns {Address}
-     */
-    toAddressECDSA(network) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xonlypublickey_toAddressECDSA(retptr, this.__wbg_ptr, addBorrowedObject(network));
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -12896,6 +13826,70 @@ class XOnlyPublicKey {
                 throw takeObject(r1);
             }
             return XOnlyPublicKey.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    toString() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.xonlypublickey_toString(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Get `ECDSA` [`Address`] of this XOnlyPublicKey.
+     * Receives a [`NetworkType`] to determine the prefix of the address.
+     * JavaScript: `let address = xOnlyPublicKey.toAddress(NetworkType.MAINNET);`.
+     * @param {NetworkType | NetworkId | string} network
+     * @returns {Address}
+     */
+    toAddressECDSA(network) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.xonlypublickey_toAddressECDSA(retptr, this.__wbg_ptr, addBorrowedObject(network));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return Address.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * @param {string} key
+     */
+    constructor(key) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.xonlypublickey_try_new(retptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            XOnlyPublicKeyFinalization.register(this, this.__wbg_ptr, this);
+            return this;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -12930,12 +13924,12 @@ class XPrv {
 
     toJSON() {
         return {
-            xprv: this.xprv,
-            privateKey: this.privateKey,
-            depth: this.depth,
-            parentFingerprint: this.parentFingerprint,
             childNumber: this.childNumber,
             chainCode: this.chainCode,
+            privateKey: this.privateKey,
+            parentFingerprint: this.parentFingerprint,
+            xprv: this.xprv,
+            depth: this.depth,
         };
     }
 
@@ -12957,68 +13951,6 @@ class XPrv {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_xprv_free(ptr, 0);
-    }
-    /**
-     * @param {HexString} seed
-     */
-    constructor(seed) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xprv_try_new(retptr, addHeapObject(seed));
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            XPrvFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * Create {@link XPrv} from `xprvxxxx..` string
-     * @param {string} xprv
-     * @returns {XPrv}
-     */
-    static fromXPrv(xprv) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(xprv, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.xprv_fromXPrv(retptr, ptr0, len0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return XPrv.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {number} child_number
-     * @param {boolean | null} [hardened]
-     * @returns {XPrv}
-     */
-    deriveChild(child_number, hardened) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xprv_deriveChild(retptr, this.__wbg_ptr, child_number, isLikeNone(hardened) ? 0xFFFFFF : hardened ? 1 : 0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return XPrv.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
     }
     /**
      * @param {any} path
@@ -13071,46 +14003,50 @@ class XPrv {
         }
     }
     /**
-     * @returns {string}
+     * @returns {number}
      */
-    toString() {
-        let deferred2_0;
-        let deferred2_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xprv_toString(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-            var ptr1 = r0;
-            var len1 = r1;
-            if (r3) {
-                ptr1 = 0; len1 = 0;
-                throw takeObject(r2);
-            }
-            deferred2_0 = ptr1;
-            deferred2_1 = len1;
-            return getStringFromWasm0(ptr1, len1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
-        }
+    get childNumber() {
+        const ret = wasm.xprv_childNumber(this.__wbg_ptr);
+        return ret >>> 0;
     }
     /**
-     * @returns {XPub}
+     * @param {number} child_number
+     * @param {boolean | null} [hardened]
+     * @returns {XPrv}
      */
-    toXPub() {
+    deriveChild(child_number, hardened) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xprv_toXPub(retptr, this.__wbg_ptr);
+            wasm.xprv_deriveChild(retptr, this.__wbg_ptr, child_number, isLikeNone(hardened) ? 0xFFFFFF : hardened ? 1 : 0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
             if (r2) {
                 throw takeObject(r1);
             }
-            return XPub.__wrap(r0);
+            return XPrv.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Create {@link XPrv} from `xprvxxxx..` string
+     * @param {string} xprv
+     * @returns {XPrv}
+     */
+    static fromXPrv(xprv) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(xprv, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.xprv_fromXPrv(retptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return XPrv.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -13131,6 +14067,63 @@ class XPrv {
             return PrivateKey.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    get chainCode() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.xprv_chainCode(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    get privateKey() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.xprv_privateKey(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    get parentFingerprint() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.xprv_parentFingerprint(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -13161,25 +14154,6 @@ class XPrv {
         }
     }
     /**
-     * @returns {string}
-     */
-    get privateKey() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xprv_privateKey(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
      * @returns {number}
      */
     get depth() {
@@ -13187,48 +14161,68 @@ class XPrv {
         return ret;
     }
     /**
-     * @returns {string}
+     * @returns {XPub}
      */
-    get parentFingerprint() {
-        let deferred1_0;
-        let deferred1_1;
+    toXPub() {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xprv_parentFingerprint(retptr, this.__wbg_ptr);
+            wasm.xprv_toXPub(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return XPub.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
     /**
-     * @returns {number}
+     * @param {HexString} seed
      */
-    get childNumber() {
-        const ret = wasm.xprv_childNumber(this.__wbg_ptr);
-        return ret >>> 0;
+    constructor(seed) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.xprv_try_new(retptr, addHeapObject(seed));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            XPrvFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
     }
     /**
      * @returns {string}
      */
-    get chainCode() {
-        let deferred1_0;
-        let deferred1_1;
+    toString() {
+        let deferred2_0;
+        let deferred2_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xprv_chainCode(retptr, this.__wbg_ptr);
+            wasm.xprv_toString(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeObject(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_export_3(deferred2_0, deferred2_1, 1);
         }
     }
 }
@@ -13261,11 +14255,11 @@ class XPub {
 
     toJSON() {
         return {
-            xpub: this.xpub,
-            depth: this.depth,
-            parentFingerprint: this.parentFingerprint,
             childNumber: this.childNumber,
             chainCode: this.chainCode,
+            parentFingerprint: this.parentFingerprint,
+            xpub: this.xpub,
+            depth: this.depth,
         };
     }
 
@@ -13289,46 +14283,11 @@ class XPub {
         wasm.__wbg_xpub_free(ptr, 0);
     }
     /**
-     * @param {string} xpub
+     * @returns {PublicKey}
      */
-    constructor(xpub) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(xpub, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.xpub_try_new(retptr, ptr0, len0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            this.__wbg_ptr = r0 >>> 0;
-            XPubFinalization.register(this, this.__wbg_ptr, this);
-            return this;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
-    /**
-     * @param {number} child_number
-     * @param {boolean | null} [hardened]
-     * @returns {XPub}
-     */
-    deriveChild(child_number, hardened) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xpub_deriveChild(retptr, this.__wbg_ptr, child_number, isLikeNone(hardened) ? 0xFFFFFF : hardened ? 1 : 0);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            if (r2) {
-                throw takeObject(r1);
-            }
-            return XPub.__wrap(r0);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
+    toPublicKey() {
+        const ret = wasm.xpub_toPublicKey(this.__wbg_ptr);
+        return PublicKey.__wrap(ret);
     }
     /**
      * @param {any} path
@@ -13351,41 +14310,69 @@ class XPub {
         }
     }
     /**
-     * @param {string} prefix
-     * @returns {string}
+     * @returns {number}
      */
-    intoString(prefix) {
-        let deferred3_0;
-        let deferred3_1;
+    get childNumber() {
+        const ret = wasm.xpub_childNumber(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} child_number
+     * @param {boolean | null} [hardened]
+     * @returns {XPub}
+     */
+    deriveChild(child_number, hardened) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            const ptr0 = passStringToWasm0(prefix, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.xpub_intoString(retptr, this.__wbg_ptr, ptr0, len0);
+            wasm.xpub_deriveChild(retptr, this.__wbg_ptr, child_number, isLikeNone(hardened) ? 0xFFFFFF : hardened ? 1 : 0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-            var ptr2 = r0;
-            var len2 = r1;
-            if (r3) {
-                ptr2 = 0; len2 = 0;
-                throw takeObject(r2);
+            if (r2) {
+                throw takeObject(r1);
             }
-            deferred3_0 = ptr2;
-            deferred3_1 = len2;
-            return getStringFromWasm0(ptr2, len2);
+            return XPub.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred3_0, deferred3_1, 1);
         }
     }
     /**
-     * @returns {PublicKey}
+     * @returns {string}
      */
-    toPublicKey() {
-        const ret = wasm.xpub_toPublicKey(this.__wbg_ptr);
-        return PublicKey.__wrap(ret);
+    get chainCode() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.xpub_chainCode(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    get parentFingerprint() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.xpub_parentFingerprint(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+        }
     }
     /**
      * @returns {string}
@@ -13422,52 +14409,406 @@ class XPub {
         return ret;
     }
     /**
+     * @param {string} prefix
      * @returns {string}
      */
-    get parentFingerprint() {
-        let deferred1_0;
-        let deferred1_1;
+    intoString(prefix) {
+        let deferred3_0;
+        let deferred3_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xpub_parentFingerprint(retptr, this.__wbg_ptr);
+            const ptr0 = passStringToWasm0(prefix, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.xpub_intoString(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr2 = r0;
+            var len2 = r1;
+            if (r3) {
+                ptr2 = 0; len2 = 0;
+                throw takeObject(r2);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_export_3(deferred3_0, deferred3_1, 1);
         }
     }
     /**
-     * @returns {number}
+     * @param {string} xpub
      */
-    get childNumber() {
-        const ret = wasm.xpub_childNumber(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {string}
-     */
-    get chainCode() {
-        let deferred1_0;
-        let deferred1_1;
+    constructor(xpub) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.xpub_chainCode(retptr, this.__wbg_ptr);
+            const ptr0 = passStringToWasm0(xpub, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.xpub_try_new(retptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            this.__wbg_ptr = r0 >>> 0;
+            XPubFinalization.register(this, this.__wbg_ptr, this);
+            return this;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export_3(deferred1_0, deferred1_1, 1);
         }
     }
 }
 module.exports.XPub = XPub;
+
+const ZkScriptBuilderFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_zkscriptbuilder_free(ptr >>> 0, 1));
+/**
+ * ZkScriptBuilder provides a staged builder for RISC0 zk-to-script locking
+ * scripts. It enforces its state machine at runtime, since WASM cannot
+ * express the native compile-time type-state transitions.
+ *
+ * Flow:
+ *   1. `newR0()` — unbounded.
+ *   2. `commitToGroth16(imageId)` *or* `commitToSuccinct(imageId, controlId, hashFnId?)` — bounded.
+ *   3. `finalizeWithGroth16Proof(receipt, journalHash)` *or* `finalizeWithSuccinctProof(receipt, journal)` — finalized hex bytes.
+ *
+ * Calling a method in the wrong state returns an error.
+ */
+class ZkScriptBuilder {
+
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(ZkScriptBuilder.prototype);
+        obj.__wbg_ptr = ptr;
+        ZkScriptBuilderFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
+    toJSON() {
+        return {
+        };
+    }
+
+    toString() {
+        return JSON.stringify(this);
+    }
+
+    [inspect.custom]() {
+        return Object.assign(Object.create({constructor: this.constructor}), this.toJSON());
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ZkScriptBuilderFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_zkscriptbuilder_free(ptr, 0);
+    }
+    /**
+     * Commits the script to unlocking only on a valid Groth16 proof for the
+     * given 32-byte image id. Transitions an unbounded builder into the
+     * Groth16-bounded state.
+     * @param {HexString | Uint8Array} image_id
+     */
+    commitToGroth16(image_id) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_commitToGroth16(retptr, this.__wbg_ptr, addHeapObject(image_id));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Finalizes a Groth16-bounded script with a borsh-encoded
+     * `Groth16Receipt<ReceiptClaim>` and a 32-byte journal hash. Returns the
+     * spending script and the inner redeem script. If this is a preparation
+     * in order to unlock a ZK-locked UTXO the script is now ready.
+     * @param {HexString | Uint8Array} receipt
+     * @param {HexString | Uint8Array} journal_hash
+     * @returns {FinalizedR0Script}
+     */
+    finalizeWithGroth16Proof(receipt, journal_hash) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_finalizeWithGroth16Proof(retptr, this.__wbg_ptr, addHeapObject(receipt), addHeapObject(journal_hash));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return FinalizedR0Script.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Commits the script to unlocking only on a valid succinct proof for the
+     * given image id and control id. `hashFnId` currently only accepts
+     * "poseidon2" (also the default when omitted); other hash functions are not
+     * yet supported. Transitions an unbounded builder into the succinct-bounded state.
+     * @param {HexString | Uint8Array} image_id
+     * @param {HexString | Uint8Array} control_id
+     * @param {string | null} [hash_fn_id]
+     */
+    commitToSuccinct(image_id, control_id, hash_fn_id) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            var ptr0 = isLikeNone(hash_fn_id) ? 0 : passStringToWasm0(hash_fn_id, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            var len0 = WASM_VECTOR_LEN;
+            wasm.zkscriptbuilder_commitToSuccinct(retptr, this.__wbg_ptr, addHeapObject(image_id), addHeapObject(control_id), ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Finalizes a succinct-bounded script with a borsh-encoded
+     * `SuccinctReceipt<ReceiptClaim>` and a 32-byte journal digest. If this is a preparation
+     * in order to unlock a ZK-locked UTXO the script is now ready.
+     * @param {HexString | Uint8Array} receipt
+     * @param {HexString | Uint8Array} journal
+     * @returns {FinalizedR0Script}
+     */
+    finalizeWithSuccinctProof(receipt, journal) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_finalizeWithSuccinctProof(retptr, this.__wbg_ptr, addHeapObject(receipt), addHeapObject(journal));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return FinalizedR0Script.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Converts an R0 Groth16 receipt into the compressed proof bytes expected
+     * by the Kaspa Groth16 verifier and pushes them. Typically called while
+     * building a signature script; the script that invokes
+     * `appendR0Groth16Verifier` is responsible for placing `journalHash` under
+     * this proof before the verifier runs (so it sees
+     * `[..., journalHash, compressed_proof]`).
+     * @param {HexString | Uint8Array} receipt
+     */
+    pushR0Groth16Proof(receipt) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_pushR0Groth16Proof(retptr, this.__wbg_ptr, addHeapObject(receipt));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Pushes the r0 succinct witness material (claim, control index, control
+     * digests, seal). The caller-owned `journal` is pushed
+     * afterwards (on top) to form the verifier's pre-stack.
+     * @param {HexString | Uint8Array} receipt
+     */
+    pushR0SuccinctWitness(receipt) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_pushR0SuccinctWitness(retptr, this.__wbg_ptr, addHeapObject(receipt));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Appends the r0-over-groth16 verifier fragment for the given 32-byte image
+     * id. Expects `[..., journal_hash, compressed_proof]` on the stack.
+     * @param {HexString | Uint8Array} image_id
+     */
+    appendR0Groth16Verifier(image_id) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_appendR0Groth16Verifier(retptr, this.__wbg_ptr, addHeapObject(image_id));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Appends the r0 succinct verifier fragment for the given image id, control
+     * id and hash function. `hashFnId` currently only accepts "poseidon2"
+     * (also the default when omitted); other hash functions are not yet
+     * supported. Expects `[..., claim, control_index, control_digests, seal, journal]`.
+     * @param {HexString | Uint8Array} image_id
+     * @param {HexString | Uint8Array} control_id
+     * @param {string | null} [hash_fn_id]
+     */
+    appendR0SuccinctVerifier(image_id, control_id, hash_fn_id) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            var ptr0 = isLikeNone(hash_fn_id) ? 0 : passStringToWasm0(hash_fn_id, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            var len0 = WASM_VECTOR_LEN;
+            wasm.zkscriptbuilder_appendR0SuccinctVerifier(retptr, this.__wbg_ptr, addHeapObject(image_id), addHeapObject(control_id), ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Appends the r0-over-groth16 verifier fragment, consuming the image id
+     * from the stack. Expects
+     * `[..., journal_hash, compressed_proof, image_id]` on the stack.
+     */
+    appendR0Groth16VerifierDynamicImageId() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_appendR0Groth16VerifierDynamicImageId(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Appends a fixed-journal r0-over-groth16 verifier fragment, binding
+     * verification to `journalHash` baked into the script. Expects only
+     * `[..., compressed_proof]` on the stack.
+     * @param {HexString | Uint8Array} image_id
+     * @param {HexString | Uint8Array} journal_hash
+     */
+    appendR0Groth16VerifierWithFixedJournal(image_id, journal_hash) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_appendR0Groth16VerifierWithFixedJournal(retptr, this.__wbg_ptr, addHeapObject(image_id), addHeapObject(journal_hash));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Appends a fixed-journal r0 succinct verifier fragment, binding
+     * verification to `journal` baked into the script. Expects only
+     * `[..., claim, control_index, control_digests, seal]`.
+     * @param {HexString | Uint8Array} image_id
+     * @param {HexString | Uint8Array} control_id
+     * @param {string | null | undefined} hash_fn_id
+     * @param {HexString | Uint8Array} journal
+     */
+    appendR0SuccinctVerifierWithFixedJournal(image_id, control_id, hash_fn_id, journal) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            var ptr0 = isLikeNone(hash_fn_id) ? 0 : passStringToWasm0(hash_fn_id, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2);
+            var len0 = WASM_VECTOR_LEN;
+            wasm.zkscriptbuilder_appendR0SuccinctVerifierWithFixedJournal(retptr, this.__wbg_ptr, addHeapObject(image_id), addHeapObject(control_id), ptr0, len0, addHeapObject(journal));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Pushes data onto the builder (canonical encoding). Use this to push the
+     * caller-owned journal / journal_hash or the redeem script when composing a
+     * script from fragments.
+     * @param {HexString | Uint8Array} data
+     */
+    addData(data) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_addData(retptr, this.__wbg_ptr, addHeapObject(data));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Drains (empties) the builder and returns the script bytes as a hex
+     * string.
+     * @returns {HexString}
+     */
+    drain() {
+        const ret = wasm.zkscriptbuilder_drain(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * Constructs a new `ZkScriptBuilder` for the RISC Zero proving flow.
+     * Accepts an optional `ScriptBuilderOptions` object whose `flags` are
+     * forwarded to the underlying native builder. Exposed as a static factory
+     * (`ZkScriptBuilder.newR0(...)`) — not a `new` constructor — so future
+     * non-R0 backends can add their own factories without a breaking change.
+     * @param {ScriptBuilderOptions | null} [options]
+     * @returns {ZkScriptBuilder}
+     */
+    static newR0(options) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.zkscriptbuilder_newR0(retptr, isLikeNone(options) ? 0 : addHeapObject(options));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return ZkScriptBuilder.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Returns the current script bytes as a hex string.
+     * @returns {HexString}
+     */
+    script() {
+        const ret = wasm.zkscriptbuilder_script(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+}
+module.exports.ZkScriptBuilder = ZkScriptBuilder;
 
 module.exports.__wbg_BigInt_470dd987b8190f8e = function(arg0) {
     const ret = BigInt(getObject(arg0));
@@ -13970,7 +15311,7 @@ module.exports.__wbg_new_23a2665fac83c611 = function(arg0, arg1) {
             const a = state0.a;
             state0.a = 0;
             try {
-                return __wbg_adapter_199(a, state0.b, arg0, arg1);
+                return __wbg_adapter_183(a, state0.b, arg0, arg1);
             } finally {
                 state0.a = a;
             }
@@ -14111,6 +15452,11 @@ module.exports.__wbg_open_e0c0b2993eb596e1 = function() { return handleError(fun
     const ret = getObject(arg0).open(getStringFromWasm0(arg1, arg2), arg3 >>> 0);
     return addHeapObject(ret);
 }, arguments) };
+
+module.exports.__wbg_optionalheader_new = function(arg0) {
+    const ret = OptionalHeader.__wrap(arg0);
+    return addHeapObject(ret);
+};
 
 module.exports.__wbg_pendingtransaction_new = function(arg0) {
     const ret = PendingTransaction.__wrap(arg0);
@@ -14622,53 +15968,53 @@ module.exports.__wbindgen_cb_drop = function(arg0) {
     return ret;
 };
 
-module.exports.__wbindgen_closure_wrapper16396 = function(arg0, arg1, arg2) {
-    const ret = makeMutClosure(arg0, arg1, 6410, __wbg_adapter_78);
+module.exports.__wbindgen_closure_wrapper1045 = function(arg0, arg1, arg2) {
+    const ret = makeClosure(arg0, arg1, 269, __wbg_adapter_69);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper17161 = function(arg0, arg1, arg2) {
-    const ret = makeMutClosure(arg0, arg1, 6440, __wbg_adapter_81);
+module.exports.__wbindgen_closure_wrapper1047 = function(arg0, arg1, arg2) {
+    const ret = makeClosure(arg0, arg1, 269, __wbg_adapter_72);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper17163 = function(arg0, arg1, arg2) {
-    const ret = makeMutClosure(arg0, arg1, 6440, __wbg_adapter_84);
+module.exports.__wbindgen_closure_wrapper17694 = function(arg0, arg1, arg2) {
+    const ret = makeMutClosure(arg0, arg1, 6500, __wbg_adapter_78);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper17165 = function(arg0, arg1, arg2) {
-    const ret = makeMutClosure(arg0, arg1, 6440, __wbg_adapter_87);
+module.exports.__wbindgen_closure_wrapper18450 = function(arg0, arg1, arg2) {
+    const ret = makeMutClosure(arg0, arg1, 6538, __wbg_adapter_81);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper17531 = function(arg0, arg1, arg2) {
-    const ret = makeMutClosure(arg0, arg1, 6565, __wbg_adapter_90);
+module.exports.__wbindgen_closure_wrapper18452 = function(arg0, arg1, arg2) {
+    const ret = makeMutClosure(arg0, arg1, 6538, __wbg_adapter_84);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper17532 = function(arg0, arg1, arg2) {
-    const ret = makeMutClosure(arg0, arg1, 6565, __wbg_adapter_90);
+module.exports.__wbindgen_closure_wrapper18454 = function(arg0, arg1, arg2) {
+    const ret = makeMutClosure(arg0, arg1, 6538, __wbg_adapter_87);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper5870 = function(arg0, arg1, arg2) {
-    const ret = makeMutClosure(arg0, arg1, 1822, __wbg_adapter_75);
+module.exports.__wbindgen_closure_wrapper18794 = function(arg0, arg1, arg2) {
+    const ret = makeMutClosure(arg0, arg1, 6649, __wbg_adapter_90);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper827 = function(arg0, arg1, arg2) {
-    const ret = makeMutClosure(arg0, arg1, 182, __wbg_adapter_66);
+module.exports.__wbindgen_closure_wrapper18795 = function(arg0, arg1, arg2) {
+    const ret = makeMutClosure(arg0, arg1, 6649, __wbg_adapter_90);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper948 = function(arg0, arg1, arg2) {
-    const ret = makeClosure(arg0, arg1, 237, __wbg_adapter_69);
+module.exports.__wbindgen_closure_wrapper8177 = function(arg0, arg1, arg2) {
+    const ret = makeMutClosure(arg0, arg1, 2563, __wbg_adapter_75);
     return addHeapObject(ret);
 };
 
-module.exports.__wbindgen_closure_wrapper950 = function(arg0, arg1, arg2) {
-    const ret = makeClosure(arg0, arg1, 237, __wbg_adapter_72);
+module.exports.__wbindgen_closure_wrapper899 = function(arg0, arg1, arg2) {
+    const ret = makeMutClosure(arg0, arg1, 210, __wbg_adapter_66);
     return addHeapObject(ret);
 };
 
