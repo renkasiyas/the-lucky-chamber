@@ -124,6 +124,10 @@ class Store {
       fields.push('server_seed = ?')
       values.push(updates.serverSeed)
     }
+    if (updates.expiresAt !== undefined) {
+      fields.push('expires_at = ?')
+      values.push(updates.expiresAt)
+    }
     if (updates.lockHeight !== undefined) {
       fields.push('lock_height = ?')
       values.push(updates.lockHeight)

@@ -124,3 +124,11 @@ deploy:
 # Quick check before committing
 quick-check: lint test-quick
 	@echo "✅ All checks passed"
+
+# Regenerate the covenant templates and test vectors used by the apps
+covenant-export:
+	cd covenant && cargo run --release --bin export -- ../shared/covenant
+
+# Run every covenant path through the Kaspa script engine
+covenant-test:
+	cd covenant && cargo test --release

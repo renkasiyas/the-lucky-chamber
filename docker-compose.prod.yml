@@ -29,6 +29,8 @@ services:
       - MIN_CONFIRMATIONS=${MIN_CONFIRMATIONS:-10}
       - SETTLEMENT_BLOCK_OFFSET=${SETTLEMENT_BLOCK_OFFSET:-10}
       - DB_PATH=/app/data/game.db
+      # Stakes go into a Kaspa script instead of the server's wallet. The frontend build uses the same switch.
+      - COVENANT_ENABLED=${COVENANT_ENABLED:-true}
     volumes:
       - backend_data:/app/data
     restart: unless-stopped
@@ -56,6 +58,7 @@ services:
         - NEXT_PUBLIC_NETWORK=${NEXT_PUBLIC_NETWORK:-mainnet}
         - NEXT_PUBLIC_EXPLORER_URL=${NEXT_PUBLIC_EXPLORER_URL:-https://kaspa.stream}
         - NEXT_PUBLIC_KASANOVA_DEEPLINK=${NEXT_PUBLIC_KASANOVA_DEEPLINK:-https://go.kasanova.app/theluckychamber}
+        - NEXT_PUBLIC_COVENANT_DEPOSITS=${COVENANT_ENABLED:-true}
     ports:
       - "4200:4200"
     environment:

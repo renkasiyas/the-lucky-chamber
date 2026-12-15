@@ -103,6 +103,7 @@ export default function Home() {
                 { num: '02', text: 'Join a table — 6 players, equal stakes' },
                 { num: '03', text: 'The chamber spins. One falls.' },
                 { num: '04', text: 'Survivors split the pot' },
+                { num: '05', text: 'Stay online. Miss your own shot and you lose.' },
               ].map((step) => (
                 <li key={step.num} className="flex items-center gap-3 md:gap-4 animate-fade-in" style={{ opacity: 0 }}>
                   <span className="font-mono text-gold text-[10px] md:text-xs">{step.num}</span>

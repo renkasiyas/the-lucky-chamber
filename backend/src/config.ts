@@ -53,7 +53,20 @@ export const gameTimings = {
   pullTimeoutMs: getEnvNumber('PULL_TIMEOUT_MS', 30000), // 30 seconds
 }
 
-export const config: Config & { botsEnabled: boolean } = {
+// Covenant pots: each game's stakes sit in an L1 script that can only pay the players' real outcome, so
+// the server never holds them. Delays are in DAA score, which advances by 10 per second.
+export const covenant = {
+  enabled: getEnvBoolean('COVENANT_ENABLED', false),
+  openingWindowSeconds: getEnvNumber('COVENANT_OPENING_WINDOW_SECONDS', 90), // before the first shot; then stakes go back
+  shotWindowSeconds: getEnvNumber('COVENANT_SHOT_WINDOW_SECONDS', 20), // after the trigger; then the shooter has lost
+  refundDelayDaa: getEnvNumber('COVENANT_REFUND_DELAY_DAA', 45_000), // 75 min: anyone may refund everyone
+  potDepthDaa: getEnvNumber('COVENANT_POT_DEPTH_DAA', 120), // 12 s: players' browsers want 10 s on top of the pot
+  lobbyTimeoutSeconds: getEnvNumber('COVENANT_LOBBY_TIMEOUT_SECONDS', 900),
+  fundingTimeoutSeconds: getEnvNumber('COVENANT_FUNDING_TIMEOUT_SECONDS', 180),
+  kaspaApiUrl: getEnv('KASPA_API_URL', getEnv('NETWORK', Network.TESTNET) === Network.MAINNET ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'),
+}
+
+export const config: Config & { botsEnabled: boolean; covenantEnabled: boolean } = {
   network: getEnv('NETWORK', Network.TESTNET) as Network,
   rpcUrl: '', // Not used - Resolver auto-discovers nodes
   walletMnemonic: getEnv('WALLET_MNEMONIC'),
@@ -61,6 +74,7 @@ export const config: Config & { botsEnabled: boolean } = {
   houseCutPercent: getEnvNumber('HOUSE_CUT_PERCENT', 5),
   port: getEnvNumber('PORT', 4201),
   botsEnabled: getEnvBoolean('BOTS_ENABLED', false),
+  covenantEnabled: covenant.enabled,
 }
 
 // Validation

@@ -17,6 +17,9 @@ import {
   type RoomUpdatePayload,
   type ErrorPayload,
 } from '../../../shared/index.js'
+import {
+  COVENANT_COMMIT, COVENANT_ERROR, COVENANT_OPEN, COVENANT_SHOT, COVENANT_SIGNED, COVENANT_STATE, COVENANT_SYNC,
+} from '../../../shared/covenant/protocol.js'
 import { roomManager } from '../game/room-manager.js'
 import { queueManager } from '../game/queue-manager.js'
 import { logger } from '../utils/logger.js'
@@ -228,6 +231,14 @@ export class WSServer {
           this.handleSubscribeRoom(ws, payload as { roomId: string; walletAddress: string })
           break
 
+        case COVENANT_SYNC:
+        case COVENANT_COMMIT:
+        case COVENANT_SIGNED:
+        case COVENANT_OPEN:
+        case COVENANT_SHOT:
+          void this.handleCovenant(ws, event, payload)
+          break
+
         default:
           this.sendError(ws, `Unknown event: ${event}`)
       }
@@ -236,7 +247,6 @@ export class WSServer {
         event,
         error: err.message || err,
         stack: err.stack,
-        payload
       })
       this.sendError(ws, err.message || 'Internal server error')
     }
@@ -397,6 +407,33 @@ export class WSServer {
     roomManager.submitClientSeed(roomId, client.walletAddress, clientSeed)
 
     this.broadcastRoomUpdate(roomId)
+  }
+
+  /** Player messages for covenant games. The address only selects a seat: commitments, signatures and
+   *  numbers are each checked against the seat itself, so a false address gains nothing. */
+  private async handleCovenant(ws: WebSocket, event: string, payload: any): Promise<void> {
+    const client = this.clients.get(ws)
+    const games = roomManager.covenant
+    const roomId = payload?.roomId
+    if (!client || !games || typeof roomId !== 'string') return
+    const address = client.walletAddress
+    if (event === COVENANT_SYNC) {
+      const state = roomManager.covenantState(roomId)
+      if (state) this.send(ws, { event: COVENANT_STATE, payload: state })
+      return
+    }
+    if (!address) {
+      this.sendError(ws, 'Not authenticated - join a room first')
+      return
+    }
+    try {
+      if (event === COVENANT_COMMIT) await games.commit(roomId, address, payload.hashes)
+      else if (event === COVENANT_SIGNED) await games.sign(roomId, address, payload.signatureScript)
+      else if (event === COVENANT_SHOT) games.shoot(roomId, address, payload.round, payload.number)
+      else if (event === COVENANT_OPEN) games.openNumber(roomId, address, payload.number)
+    } catch (err: any) {
+      this.send(ws, { event: COVENANT_ERROR, payload: { roomId, message: err?.message || 'Covenant request failed' } })
+    }
   }
 
   private handleReadyForTurn(ws: WebSocket, payload: ReadyForTurnPayload): void {

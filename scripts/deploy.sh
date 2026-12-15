@@ -39,7 +39,7 @@ case "$ENV" in
         COMPOSE_FILES="-p ${PROJECT_NAME} -f docker-compose.dev.yml"
         DOCKER_ENV="ENVIRONMENT=dev"
         CONTAINER_NAME="${CONTAINER_PREFIX}_dev"
-        HEALTH_PORT="4201"
+        HEALTH_PORT="4211" # dev publishes its backend here; 4201 is prod
         ENV_FILE="backend/.env.dev"
         ;;
     prod)
