@@ -17,7 +17,7 @@ import { addressFromP2sh } from '../../../shared/covenant/address.js'
 import { ANSWER_WINDOW, SECRET_BYTES, answerSpend, buildPot, hashesOf, numberOf, type Pot, type Spend } from '../../../shared/covenant/pot.js'
 import { STEP_FEE, seatInput } from '../../../shared/covenant/amounts.js'
 import {
-  findStakes, joinTransaction, nextAction, potIsFunded, rejectTerms, restTransaction, stepIn, watchedAddresses,
+  findStakes, joinTransaction, keepNumbers, nextAction, potIsFunded, rejectTerms, restTransaction, stepIn, watchedAddresses,
   type ChainCoin, type CovenantState, type PlayerRecord,
 } from '../../../shared/covenant/protocol.js'
 
@@ -269,6 +269,23 @@ describe('covenant games', () => {
     expect((await balance(players[0].address)) + (await balance(players[1].address))).toBe(pot.survivorAmount)
   })
 
+  it('refunds after the deadline even when an answered shot cannot be read', async () => {
+    const { games, players, pot } = await clickFirst(service, 2)
+    players[1].goneFrom = 2
+    void playRound(games, players, 2)
+    await until(() => games.state('room')!.missed === 2)
+    const { record } = players[1]
+    const game = { pot, joinId: record.potTxid!, secret: record.secret, seat: 1, open: games.state('room')!.open }
+    const move = stepIn(game, await coinsOf(pot), { daaScore: chain.daa, onlineSince: 0, decidedSince: null })!
+    await broadcast(move.coin, move.spend)
+    chain.signatureScript = async () => { throw new Error('API down') }
+    await games.tick()
+    expect(closed).toEqual([])
+    chain.daa = pot.terms.refundDaa + 1
+    await games.tick()
+    expect(closed).toMatchObject([{ kind: 'refund' }])
+  })
+
   it('gives every stake back when someone is not there at the start', async () => {
     const games = service()
     const players = await seated(games, 2, 1)
@@ -484,6 +501,8 @@ describe('player rules', () => {
     expect(next({ open: { openings, house: [], shots: [] } })).toBe('wait')
     expect(next({ open: { openings, house: ['00'.repeat(32)], shots: [] } })).toBe('wait')
     expect(next({ fired: 0 })).toBe('wait')
+    const early = { openings, house: [house[0], numberOf(saved.serverSecret, 2), numberOf(saved.serverSecret, 3)], shots: [] }
+    expect(next({ fired: 3, open: early })).toBe('wait') // rounds 1 and 2 were never shown
     expect(next({ missed: 1 })).toBe('wait')
     expect(next({ terms: { ...state.terms!, refundDaa: 5 } })).toBe('wait')
     expect(next({}, { ...signed, potTxid: undefined })).toBe('verify-pot')
@@ -501,7 +520,16 @@ describe('player rules', () => {
 
     expect(at([miss])).toBe('answer')
     expect(at([miss], { onlineSince: null })).toBeNull() // was away: lost
-    expect(at([miss], { onlineSince: 9_900 })).toBeNull() // came back too late
+    expect(at([miss], { onlineSince: 10_050 })).toBeNull() // came back after the report
+    expect(at([miss], { onlineSince: 9_990 })).toBe('answer')
+    expect(at([miss, coin(pot.pots[1].address, pot.amount - 2n * step)])).toBe('answer') // a decoy does not hide it
+    const shot = numberOf(record.secret, 1)
+    const saw = { ...game, seat: 1, open: { ...game.open, shots: [shot] } }
+    const away = { daaScore: 10_100, onlineSince: null, decidedSince: null }
+    expect(stepIn(saw, [miss], away)!.spend.entry).toBe('answer') // the shot was taken; anyone proves it
+    const kept = keepNumbers(pot.terms, saw.open, game.open)
+    expect(kept.shots[0]).toBe(shot) // the server cannot take it back
+    expect(keepNumbers(pot.terms, game.open, { ...game.open, shots: ['00'.repeat(32)] }).shots[0]).toBeUndefined()
     expect(at([coin(pot.missed[0].address, 1_000n)])).toBeNull() // bait, not the stakes
     expect(at([miss, coin(pot.pots[0].address, pot.amount, 'ab')])).toBeNull() // the stakes never moved
     expect(at([miss], {}, 1)).toBeNull() // not their shot, window still open

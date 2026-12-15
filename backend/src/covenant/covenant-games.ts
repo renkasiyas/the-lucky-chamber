@@ -388,8 +388,12 @@ export class CovenantGames {
     const stakes = known ?? (await this.stakes(game))
     if (!stakes) return
     const { place, coin } = stakes
-    if (game.missed !== null && place.at === 'pot' && place.answered === game.missed) return this.takeAnswer(game, coin)
-    const next = this.nextSpend(game, place, coin, await this.chain.daaScore())
+    const daa = await this.chain.daaScore()
+    if (game.missed !== null && place.at === 'pot' && place.answered === game.missed) {
+      await this.takeAnswer(game, coin).catch((err) => logger.warn('Answered shot could not be read yet', { roomId: game.roomId, error: message(err) }))
+      if (game.missed === null || daa <= this.pot(game).terms.refundDaa) return
+    }
+    const next = this.nextSpend(game, place, coin, daa)
     if (!next) return
     const { kind, spend } = next
     const tx: TxSpec = {

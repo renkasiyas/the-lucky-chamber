@@ -38,7 +38,18 @@ const botKey = (id: string) => keyAt(`m/44'/111111'/0'/0/${crypto.createHash('sh
 const TREASURY = addressOf(keyAt(`m/44'/111111'/9'/0/0`))
 
 const rpc = new wasm.RpcClient({ resolver: new wasm.Resolver(), networkId: NETWORK })
-const utxos = async (address: string) => (await rpc.getUtxosByAddresses({ addresses: [address] })).entries as any[]
+async function utxosOf(addresses: string[]): Promise<any[]> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return (await rpc.getUtxosByAddresses({ addresses })).entries
+    } catch (err) {
+      if (tries === 5) throw err
+      await sleep(2000)
+      await rpc.connect().catch(() => undefined) // public nodes drop idle connections
+    }
+  }
+}
+const utxos = (address: string) => utxosOf([address])
 const balance = async (address: string) => (await utxos(address)).reduce((n, e) => n + BigInt(e.amount), 0n)
 
 async function send(key: any, outputs: Array<{ address: string; amount: bigint }>): Promise<string> {
@@ -103,7 +114,7 @@ class Player {
   private busy = false
   private sent = new Map<string, number>()
   private timer: NodeJS.Timeout | null = null
-  private onlineSince: number | null = null
+  private readonly onlineAt = Date.now()
   private decidedSince: number | null = null
   private watcher = setInterval(() => void this.watch().catch((err) => log('watch failed', err?.message)), 10_000)
   /**
@@ -119,10 +130,9 @@ class Player {
     if (this.role === 'gone' || this.role === 'absent' || !record?.terms || !record.potTxid || !state) return
     const pot = buildPot(record.terms)
     const [coins, daaScore] = await Promise.all([coinsAt(watchedAddresses(pot)), publicDaa()])
-    this.onlineSince ??= daaScore
     if (deathRound(state.open) !== null) this.decidedSince ??= daaScore
     const seat = record.terms.payoutAddresses.indexOf(this.address)
-    const clock = { daaScore, onlineSince: this.onlineSince, decidedSince: this.decidedSince }
+    const clock = { daaScore, onlineSince: daaScore - Math.floor((Date.now() - this.onlineAt) / 100), decidedSince: this.decidedSince }
     const move = stepIn({ pot, joinId: record.potTxid, secret: record.secret, seat, open: state.open }, coins, clock)
     if (!move) return
     const reply = (await (await post('/transactions', restTransaction(move.coin, move.spend))).json()) as any
@@ -181,9 +191,8 @@ class Player {
         this.record.coinTxid = await send(this.key, [{ address: this.address, amount: BigInt(state.seatInput) }])
       } else if (action.kind === 'commit') this.once('covenant:commit', 'commit', { roomId, hashes: action.hashes })
       else if (action.kind === 'sign') {
-        const { virtualDaaScore } = await rpc.getServerInfo()
         const refusal = rejectTerms(state, this.record!, {
-          address: this.address, network: NETWORK, daaScore: Number(virtualDaaScore),
+          address: this.address, network: NETWORK, daaScore: await publicDaa(),
         })
         if (refusal) throw new Error(refusal)
         const join = joinTransaction(buildPot(state.terms!), state.seats.map((s) => s.coin!), state.joinId!)
@@ -237,7 +246,7 @@ async function checkPaid(name: string, state: CovenantState, kind: string, close
   if (state.result && state.result.kind !== kind) throw new Error(`${name}: closed by ${state.result.kind}, expected ${kind}`)
   const pot = buildPot(state.terms!)
   const addresses = watchedAddresses(pot)
-  await waitFor(`${name}: stakes spent`, 60_000, async () => (await rpc.getUtxosByAddresses({ addresses })).entries.length === 0)
+  await waitFor(`${name}: stakes spent`, 60_000, async () => (await utxosOf(addresses)).length === 0)
   const victim = kind === 'missed' ? shooterSeat(pot.seats, state.missed!) : kind === 'resolve' ? shooterSeat(pot.seats, deathRound(state.open)!) : -1
   const back = (pot.amount - BigInt(pot.terms.settleFee)) / BigInt(pot.seats)
   const expected = state.seats.map((_, i) => (victim < 0 ? back : i === victim ? 0n : pot.survivorAmount))

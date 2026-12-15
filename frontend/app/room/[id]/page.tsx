@@ -77,7 +77,7 @@ function abortedCopy(state: CovenantState | null): string {
   return 'The room closed before the pot was funded. Your KAS never left your wallet.'
 }
 
-/** Shown while a shooter who was not there is being paid out to the others. */
+/** Shown from a missed shot until the survivors are paid or the shooter answers on chain. */
 function MissedShot({ state, mySeat }: { state: CovenantState | null; mySeat: number | undefined }) {
   if (state?.stage !== 'playing' || !state.missed) return null
   const seat = shooterSeat(state.seats.length, state.missed)
@@ -90,8 +90,8 @@ function MissedShot({ state, mySeat }: { state: CovenantState | null; mySeat: nu
         </p>
         <p className="text-ash text-xs text-center mt-2">
           {mine
-            ? 'You were not connected when it was your turn. Your stake goes to the survivors.'
-            : 'They were not here when it was their turn, so they lose. The survivors are paid in about 2 minutes.'}
+            ? 'Your shot did not arrive. If you were online, this page is sending it to the network now and the game goes on. If you were away, your stake goes to the survivors.'
+            : 'If they were away, they lose and the survivors are paid in about 2 minutes.'}
         </p>
       </CardContent>
     </Card>

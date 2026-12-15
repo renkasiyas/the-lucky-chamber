@@ -35,6 +35,7 @@ draw. The shooter in round k is seat `(k - 1) % players`. Every browser computes
 No entry needs a signature and the script fixes every output, so anyone may send any of these. The answer step is
 there so the server cannot take a connected player's stake by claiming they were gone: their browser watches the pot
 through a public Kaspa API and answers by itself. It does not answer for a player who really was offline. If the
+reported shot had in fact been taken, any player's browser that saw it answers. If the
 server stops, the browsers also send the payout or the refund. Survivors get the same amount in every case; the
 house's share pays for the extra steps.
 
@@ -42,6 +43,8 @@ house's share pays for the extra steps.
 
 - The house can return every stake instead of finishing a game, by calling it off or by stopping before the
   deadline. It can never move a stake to itself.
+- A shot that clicked is not written on chain. If a player leaves after shooting and no other real player is
+  watching, a dishonest house could still report that shot as missed. Staying until the end prevents it.
 - A reported shooter with a modified browser can still answer during the 2 minutes. It only opens the number they
   locked in before the game.
 

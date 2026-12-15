@@ -638,11 +638,19 @@ export class RoomManager {
     if (!this.runningLoops.has(roomId)) this.onRoomCompleted?.(roomId)
   }
 
+  /** After a restart: the pot closed, but the server stopped before the room heard about it. */
+  private replayCovenantResult(roomId: string, result: NonNullable<CovenantState['result']>): void {
+    const state = store.getRoom(roomId)?.state
+    if (state === RoomState.SETTLED || state === RoomState.ABORTED) return
+    this.handleCovenantClosed(roomId, result)
+  }
+
   /** Marks a decided game as settled when no loop is left to do it (after a restart). */
   private recordCovenantResult(roomId: string, state: CovenantState, survivorSompi: bigint): void {
     const room = store.getRoom(roomId)!
     const rounds = deathRound(state.open) ?? state.missed ?? 1
     const victim = room.rounds.find((r) => r.died)?.shooterSeatIndex ?? shooterSeat(state.seats.length, rounds)
+    if (!room.rounds.some((r) => r.died)) this.recordShot(roomId, victim, rounds - 1, true, '')
     for (const seat of room.seats) {
       store.updateSeat(roomId, seat.index, { alive: seat.index !== victim })
       if (seat.index !== victim && store.getPayouts(roomId).length < room.seats.length - 1) {
@@ -1479,6 +1487,7 @@ export class RoomManager {
     const resumed = new Set<string>()
     for (const game of this.covenant?.resume() ?? []) {
       resumed.add(game.roomId)
+      if (game.result) this.replayCovenantResult(game.roomId, game.result)
       if (game.stage !== 'playing') continue // an unconfirmed join: the watcher settles which way it went
       const room = store.getRoom(game.roomId)
       if (!room) continue
@@ -1491,6 +1500,11 @@ export class RoomManager {
 
     for (const room of rooms) {
       if (resumed.has(room.id)) continue
+      const ended = this.covenant && staleStates.includes(room.state) ? sqliteGameStore.find(room.id)?.result : null
+      if (ended) {
+        this.replayCovenantResult(room.id, ended)
+        continue
+      }
       if (staleStates.includes(room.state)) {
         const confirmedSeats = room.seats.filter(s => s.confirmed)
 

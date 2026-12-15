@@ -4,10 +4,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   COVENANT_COMMIT, COVENANT_ERROR, COVENANT_OPEN, COVENANT_SHOT, COVENANT_SIGNED, COVENANT_STATE, COVENANT_SYNC,
-  joinTransaction, nextAction, potIsFunded, rejectTerms, restTransaction, sameTerms, stepIn, watchedAddresses,
+  joinTransaction, keepNumbers, nextAction, findStakes, potIsFunded, rejectTerms, restTransaction, sameTerms, stepIn, watchedAddresses,
   type Agreement, type ChainCoin, type CovenantState, type PlayerRecord,
 } from '../../shared/covenant/protocol'
-import { SECRET_BYTES, buildPot, deathRound } from '../../shared/covenant/pot'
+import { SECRET_BYTES, buildPot, deathRound, type OpenNumbers } from '../../shared/covenant/pot'
 import { seatInput } from '../../shared/covenant/amounts'
 import { toHex } from '../../shared/covenant/bytes'
 import config from '../lib/config'
@@ -36,6 +36,10 @@ const RESEND_MS = 15_000
 const WATCH_MS = 10_000
 /** Browsers slow timers in background tabs to once a minute; a longer gap means this player was away. */
 const AWAY_MS = 75_000
+/** Failing to reach the network for this long also means away; a single failed request does not. */
+const UNREACHABLE_MS = 30_000
+/** Stop watching after the stakes have been gone for this many checks in a row (5 minutes). */
+const GONE_CHECKS = 30
 
 const storageKey = (roomId: string, address: string) => `lucky-covenant:${config.network}:${roomId}:${address}`
 
@@ -206,47 +210,58 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
     }
   }, [enabled, ws.connected, ws.send, ws.subscribe, roomId, address, seated])
 
-  // Watch the pot through the public API, not the game server. If this player is reported missing while they are
-  // here, or the server stops, the browser sends the transaction itself.
+  // Watch the pot through the public API, not the game server. If a player is reported missing although they were
+  // here, or the server stops, the browser sends the transaction itself. Nothing the server says ends the watch.
   const latest = useRef(state)
   latest.current = state
-  const playing = enabled && seated && state?.stage === 'playing'
+  const onlineAt = useRef<number | null>(null)
   useEffect(() => {
-    if (!playing || !address) return
-    let onlineSince: number | null = null
+    onlineAt.current = Date.now()
+    const offline = () => (onlineAt.current = null)
+    const online = () => (onlineAt.current ??= Date.now())
+    window.addEventListener('offline', offline)
+    window.addEventListener('online', online)
+    return () => {
+      window.removeEventListener('offline', offline)
+      window.removeEventListener('online', online)
+    }
+  }, [])
+  useEffect(() => {
+    if (!enabled || !address) return
     let decidedSince: number | null = null
-    let lastCheck = 0
+    let lastTick = Date.now()
+    let lastReached = Date.now()
+    let gone = 0
     let checking = false
-    const away = () => (onlineSince = null)
+    let seen: OpenNumbers = { openings: [], house: [], shots: [] }
     const watch = async () => {
+      if (Date.now() - lastTick > AWAY_MS) onlineAt.current = Date.now() // the page was asleep
+      lastTick = Date.now()
       const record = loadRecord(roomId, address)
-      if (checking || !record?.terms || !record.potTxid) return
+      if (checking || !record?.terms || !record.potTxid || gone >= GONE_CHECKS) return
       checking = true
       try {
         const pot = buildPot(record.terms)
         const [coins, daaScore] = await Promise.all([coinsAt(watchedAddresses(pot)), independentDaaScore()])
-        if (Date.now() - lastCheck > AWAY_MS) away()
-        lastCheck = Date.now()
-        onlineSince ??= daaScore
-        const open = latest.current!.open
-        if (deathRound(open) !== null) decidedSince ??= daaScore
+        if (Date.now() - lastReached > UNREACHABLE_MS && onlineAt.current === null) onlineAt.current = Date.now()
+        lastReached = Date.now()
+        gone = findStakes(pot, record.potTxid, coins) ? 0 : gone + 1
+        if (latest.current) seen = keepNumbers(record.terms, seen, latest.current.open)
+        if (deathRound(seen) !== null) decidedSince ??= daaScore
+        const onlineSince = onlineAt.current === null ? null : daaScore - Math.floor((Date.now() - onlineAt.current) / 100)
         const seat = record.terms.payoutAddresses.indexOf(address)
-        const move = stepIn({ pot, joinId: record.potTxid, secret: record.secret, seat, open }, coins, { daaScore, onlineSince, decidedSince })
+        const move = stepIn({ pot, joinId: record.potTxid, secret: record.secret, seat, open: seen }, coins, { daaScore, onlineSince, decidedSince })
         if (move) await broadcast(restTransaction(move.coin, move.spend))
       } catch {
-        away()
+        if (Date.now() - lastReached > UNREACHABLE_MS) onlineAt.current = null
       } finally {
         checking = false
       }
     }
     void watch()
     const timer = setInterval(() => void watch(), WATCH_MS)
-    window.addEventListener('offline', away)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener('offline', away)
-    }
-  }, [playing, address, roomId])
+    return () => clearInterval(timer)
+  }, [enabled, address, roomId])
 
   // The browser takes this player's shots, so closing it mid-game can cost the stake.
   const atRisk = enabled && seated && state !== null && (state.stage === 'playing' || phase === 'signed') && state.stage !== 'closed'

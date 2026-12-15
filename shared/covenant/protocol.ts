@@ -2,7 +2,7 @@
 // ABOUTME: follows before it funds, signs, opens a number, or steps in on chain.
 
 import {
-  ANSWER_WINDOW, DRAWS, allOpened, answerSpend, deathRound, hashesOf, matches, numberOf, payoutSpend, refundSpend, resolveSpend, shooterSeat,
+  ANSWER_WINDOW, DRAWS, allOpened, answerSpend, deathRound, hashesOf, matches, numberOf, payoutSpend, refundSpend, resolveSpend, roundFires, shooterSeat,
   type OpenNumbers, type Place, type Pot, type PotTerms, type Spend,
 } from './pot.ts'
 import { SETTLE_FEE, STEP_FEE, seatInput } from './amounts.ts'
@@ -123,7 +123,8 @@ export const potIsFunded = (pot: Pot, joinId: string, coins: ChainCoin[], daaSco
 
 /**
  * Finds the stakes among coins at the game's addresses. Anyone can send coins to these addresses, so a coin
- * counts only with an amount the game can really hold there, and a coin in a pot outranks a reported miss.
+ * counts only with an amount the game can really hold there, and nothing else counts while the original pot is unspent.
+ * Faking a later one costs the sender a whole pot, which then pays the players.
  */
 export function findStakes<C extends ChainCoin>(pot: Pot, joinId: string, coins: C[]): { place: Place; coin: C } | null {
   const step = BigInt(pot.terms.stepFee)
@@ -131,12 +132,12 @@ export function findStakes<C extends ChainCoin>(pot: Pot, joinId: string, coins:
   const start = coins.find((c) => c.transactionId === joinId && c.index === 0 && c.address === pot.pots[0].address)
   if (start) return { place: { at: 'pot', answered: 0 }, coin: start }
   for (let round = 1; round <= DRAWS; round++) {
-    const coin = at(pot.pots[round].address, Array.from({ length: round }, (_, i) => 2 * i + 2))
-    if (coin) return { place: { at: 'pot', answered: round }, coin }
-  }
-  for (let round = 1; round <= DRAWS; round++) {
     const coin = at(pot.missed[round - 1].address, Array.from({ length: round }, (_, i) => 2 * i + 1))
     if (coin) return { place: { at: 'missed', round }, coin }
+  }
+  for (let round = 1; round <= DRAWS; round++) {
+    const coin = at(pot.pots[round].address, Array.from({ length: round }, (_, i) => 2 * i + 2))
+    if (coin) return { place: { at: 'pot', answered: round }, coin }
   }
   return null
 }
@@ -204,22 +205,45 @@ export function nextAction(state: CovenantState, address: string, record: Player
   const round = state.open.house.length
   const mine = round >= 1 && round <= DRAWS && shooterSeat(state.seats.length, round) === me.index
   const due = mine && state.fired >= round && !state.open.shots[round - 1] && state.missed !== round
-  // The house goes first, so it can never react to a player's number.
-  if (due && matches(terms.serverHashes[round], state.open.house[round - 1])) return { kind: 'shoot', round, number: numberOf(record.secret, round) }
+  // The house goes first, so it can never react to a player's number. Every earlier shot must be shown to have
+  // clicked: opening a number out of turn would let the server work out the result early.
+  const proven = numbersHold(terms, state.open, round - 1) && matches(terms.serverHashes[round], state.open.house[round - 1])
+  if (due && proven) return { kind: 'shoot', round, number: numberOf(record.secret, round) }
   return wait
+}
+
+/** Are the first `rounds` rounds open, true to their hashes, and all clicks? */
+function numbersHold(terms: PotTerms, open: OpenNumbers, rounds: number): boolean {
+  const n = terms.seatHashes.length
+  for (let k = 1; k <= rounds; k++) {
+    const [house, shot] = [open.house[k - 1], open.shots[k - 1]]
+    if (!matches(terms.serverHashes[k], house) || !matches(terms.seatHashes[shooterSeat(n, k)][k], shot)) return false
+    if (roundFires(k, house, shot, open.openings as string[])) return false
+  }
+  return true
+}
+
+/** Adds numbers that match the pot's hashes to the ones already seen, so the server cannot take one back. */
+export function keepNumbers(terms: PotTerms, seen: OpenNumbers, next: OpenNumbers): OpenNumbers {
+  const n = terms.seatHashes.length
+  const keep = (hash: string, old: string | null | undefined, now: unknown) => old ?? (matches(hash, now) ? now : undefined)
+  const rounds = Array.from({ length: DRAWS }, (_, i) => i + 1)
+  return {
+    openings: terms.seatHashes.map((h, i) => keep(h[0], seen.openings[i], next.openings[i]) ?? null),
+    house: rounds.map((k) => keep(terms.serverHashes[k], seen.house[k - 1], next.house[k - 1]) as string),
+    shots: rounds.map((k) => keep(terms.seatHashes[shooterSeat(n, k)][k], seen.shots[k - 1], next.shots[k - 1]) as string),
+  }
 }
 
 /** Extra time the server gets to act before a player's browser does it instead (one minute). */
 const SERVER_HEAD_START = 600
-/** A browser must have been online this long before a report to dispute it (30 seconds). */
-const ONLINE_BEFORE = 300
 
 /** Every address this player's browser watches during a game. */
 export const watchedAddresses = (pot: Pot) => [...pot.pots, ...pot.missed].map((s) => s.address)
 
 /**
  * What a player's browser should send to the chain itself, without the server's help: answer a false report, or
- * finish a game the server left open. `onlineSince` is the DAA score since which this browser has been connected
+ * finish a game the server left open. `onlineSince` is the DAA score since which this browser has been online
  * without a break; a shooter who really was away has lost and does not answer. `decidedSince` is when this browser
  * first saw the last number of a decided game.
  */
@@ -233,8 +257,13 @@ export function stepIn(
   if (!found) return null
   const { place, coin } = found
   if (place.at === 'missed') {
+    // This shot was already taken, so the report is false. Anyone who saw it can prove that.
+    const taken = game.open.shots[place.round - 1]
+    if (matches(pot.terms.seatHashes[shooterSeat(pot.seats, place.round)][place.round], taken)) {
+      return { coin, spend: answerSpend(pot, place.round, coin.amount, taken) }
+    }
     if (shooterSeat(pot.seats, place.round) === seat) {
-      const wasOnline = clock.onlineSince !== null && clock.onlineSince <= coin.blockDaaScore - ONLINE_BEFORE
+      const wasOnline = clock.onlineSince !== null && clock.onlineSince <= coin.blockDaaScore
       return wasOnline ? { coin, spend: answerSpend(pot, place.round, coin.amount, numberOf(game.secret, place.round)) } : null
     }
     const due = clock.daaScore - coin.blockDaaScore > ANSWER_WINDOW + SERVER_HEAD_START

@@ -309,6 +309,16 @@ describe('Enter Chamber', () => {
       expect(broadcasts()).toHaveLength(0)
     })
 
+    it('answers a false report even after the server claims the game is over', async () => {
+      const playing = await reachPlaying()
+      const pot = buildPot(playing.terms!)
+      localStorage.setItem(Object.keys(localStorage).find((k) => k.startsWith('lucky-covenant:'))!, JSON.stringify({ ...record(), potTxid: playing.joinId }))
+      await push({ ...playing, stage: 'closed', result: { kind: 'refund', txid: null } })
+      potCoins = [coin(pot.missed[0].address, pot.amount - STEP_FEE, 'd'.repeat(64), -50)] // reported after this page opened
+      await waitFor(() => expect(broadcasts().length).toBeGreaterThan(0), { timeout: 12_000 })
+      expect(broadcasts()[0].transaction.inputs[0].signatureScript).toContain(numberOf(record().secret, 1))
+    }, 15_000)
+
     it('pays the survivors itself when the server never does', async () => {
       const playing = await reachPlaying()
       const pot = buildPot(playing.terms!)
@@ -316,9 +326,9 @@ describe('Enter Chamber', () => {
       potCoins = [coin(pot.missed[1].address, pot.amount - STEP_FEE, 'd'.repeat(64), ANSWER_WINDOW + 700)]
       await push({ ...playing, fired: 2, missed: 2 })
       expect(await screen.findByText('Seat 2 missed their shot')).toBeInTheDocument()
-      await waitFor(() => expect(broadcasts().length).toBeGreaterThan(0))
+      await waitFor(() => expect(broadcasts().length).toBeGreaterThan(0), { timeout: 12_000 })
       expect(broadcasts()[0].transaction.inputs[0]).toMatchObject({ sequence: ANSWER_WINDOW, previousOutpoint: { transactionId: 'd'.repeat(64), index: 0 } })
-    })
+    }, 15_000)
 
     it('stops after a declined wallet request until the player tries again', async () => {
       const kasware = wallet({ sendKaspa: vi.fn(async () => { throw { code: 4001, message: 'User rejected' } }) })

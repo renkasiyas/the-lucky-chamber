@@ -17,7 +17,7 @@ function check(room: Room, state: CovenantState) {
   const openingsMatch = allOpened(open) && open.openings.every((e, i) => matches(terms.seatHashes[i][0], e))
   const rounds = room.rounds.map((round) => {
     const k = round.index + 1
-    const missed = state.missed === k
+    const missed = state.missed === k && state.result?.kind === 'missed'
     // The sixth player is dead without a draw once five shots clicked.
     if (missed || k > DRAWS) return { round, missed, valid: round.died && (missed || room.rounds.filter((r) => !r.died).length === DRAWS) }
     const house = open.house[k - 1]
