@@ -116,7 +116,7 @@ impl Spend<'_> {
             assert!(!self.with(|s| s.args[i][0] ^= 1).ok(), "{name}: argument {i} altered");
             assert!(!self.with(|s| *s.args[i].last_mut().unwrap() ^= 1).ok(), "{name}: argument {i} altered at the end");
             assert!(!self.with(|s| s.args[i].push(0)).ok(), "{name}: argument {i} lengthened");
-            assert!(!self.with(|s| s.args[i].truncate(s.args[i].len() - 1)).ok(), "{name}: argument {i} shortened");
+            assert!(!self.with(|s| { s.args[i].pop(); }).ok(), "{name}: argument {i} shortened");
         }
     }
 }
