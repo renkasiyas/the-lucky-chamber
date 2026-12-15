@@ -52,6 +52,7 @@ describe('Header', () => {
     sendKaspa: vi.fn(),
     signPskt: vi.fn(),
     getPublicKey: vi.fn(),
+    canSignPskt: vi.fn(() => true),
     error: null,
     network: null,
     expectedNetwork: 'mainnet',

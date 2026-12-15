@@ -7,6 +7,8 @@ import { ReactNode } from 'react'
 import { KaswareProvider, useKaswareContext } from '../../contexts/KaswareContext'
 import type { KaswareWallet } from '../../types/kasware'
 
+const MOCK_TXID = 'c'.repeat(64)
+
 // Mock wallet instance - uses mainnet to match default expectedNetwork
 const createMockWallet = (): KaswareWallet => ({
   requestAccounts: vi.fn(async () => ['kaspa:qq1234567890abcdefghijklmnop']),
@@ -20,7 +22,7 @@ const createMockWallet = (): KaswareWallet => ({
     unconfirmed: '0',
   })),
   signMessage: vi.fn(async () => 'mock-signature'),
-  sendKaspa: vi.fn(async () => 'mock-tx-id'),
+  sendKaspa: vi.fn(async () => MOCK_TXID),
   signPskt: vi.fn(async () => 'mock-signed-tx-json'),
   on: vi.fn(),
   removeListener: vi.fn(),
@@ -294,7 +296,53 @@ describe('KaswareContext', () => {
     })
 
     expect(mockWallet.sendKaspa).toHaveBeenCalledWith('kaspatest:qqdestination', 1000)
-    expect(txId).toBe('mock-tx-id')
+    expect(txId).toBe(MOCK_TXID)
+  })
+
+  it('accepts a broadcast transaction JSON result by its id', async () => {
+    vi.mocked(mockWallet.sendKaspa).mockResolvedValueOnce(JSON.stringify({ id: 'D'.repeat(64) }))
+    const { result } = renderHook(() => useKaswareContext(), { wrapper })
+    await act(async () => {
+      await result.current.connect()
+    })
+
+    const txId = await act(async () => result.current.sendKaspa('kaspatest:qqdestination', 1000))
+
+    expect(txId).toBe('d'.repeat(64))
+  })
+
+  for (const [label, walletResult] of [
+    ['undefined', undefined],
+    ['an empty string', ''],
+    ['a non-transaction string', 'ok'],
+    ['an object without an id', { success: true }],
+  ] as const) {
+    it(`rejects a send that returns ${label} instead of a txid`, async () => {
+      vi.mocked(mockWallet.sendKaspa).mockResolvedValueOnce(walletResult as any)
+      const { result } = renderHook(() => useKaswareContext(), { wrapper })
+      await act(async () => {
+        await result.current.connect()
+      })
+
+      await expect(result.current.sendKaspa('kaspatest:qqdestination', 1000)).rejects.toThrow(
+        'Wallet did not return a transaction id'
+      )
+    })
+  }
+
+  it('reports whether the injected wallet can sign PSKTs', async () => {
+    const { result } = renderHook(() => useKaswareContext(), { wrapper })
+    expect(result.current.canSignPskt()).toBe(true)
+
+    delete (mockWallet as any).signPskt
+    expect(result.current.canSignPskt()).toBe(false)
+
+    await act(async () => {
+      await result.current.connect()
+    })
+    await expect(result.current.signPskt('{}', [{ index: 0, sighashType: 129 }])).rejects.toThrow(
+      'This wallet cannot sign the chamber pot transaction'
+    )
   })
 
   it('throws when sending without connection', async () => {
