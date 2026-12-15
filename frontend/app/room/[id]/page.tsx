@@ -40,6 +40,30 @@ function getSeatStatus(
   return 'joined'
 }
 
+type CovenantPhase = null | 'waiting' | 'wallet' | 'prepared' | 'signed'
+
+const COVENANT_UNSUPPORTED_MESSAGE =
+  'This wallet cannot sign the chamber pot transaction, so it cannot enter covenant rooms yet.'
+
+const COVENANT_PHASE_COPY: Record<Exclude<CovenantPhase, null>, { title: string; body: string }> = {
+  waiting: {
+    title: 'Seat reserved. Waiting for players...',
+    body: 'Nothing has been sent yet. Your wallet will ask for approval when every seat is taken.',
+  },
+  wallet: {
+    title: 'Approve in your wallet...',
+    body: 'Confirm the request in your wallet to fund your seat.',
+  },
+  prepared: {
+    title: 'Entry funds prepared',
+    body: 'Your wallet returned the transaction. Waiting for every player before signing the pot.',
+  },
+  signed: {
+    title: 'Pot signed. Waiting for confirmation...',
+    body: 'Your seat confirms when the pot transaction is accepted.',
+  },
+}
+
 function getStepFromState(state: string, isInRoom: boolean, isConfirmed: boolean): number {
   if (state === 'SETTLED') return 5
   if (state === 'PLAYING') return 4
@@ -53,7 +77,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const resolvedParams = use(params)
   const roomId = resolvedParams.id
   const router = useRouter()
-  const { connected, initializing, address, sendKaspa, signMessage, signPskt, getPublicKey } = useKasware()
+  const { connected, initializing, address, sendKaspa, signMessage, signPskt, getPublicKey, canSignPskt } = useKasware()
   const [room, setRoom] = useState<Room | null>(null)
   const [loading, setLoading] = useState(true)
   const [joining, setJoining] = useState(false)
@@ -62,6 +86,10 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const [depositFailed, setDepositFailed] = useState(false)
   const [depositSent, setDepositSent] = useState(false)
   const [retryingDeposit, setRetryingDeposit] = useState(false)
+  // Covenant funding progress. Only server events and wallet results advance it:
+  // waiting (seat reserved, room not full) -> wallet (request open) -> prepared
+  // (wallet returned the prep txid) -> signed (join input returned to the server).
+  const [covenantPhase, setCovenantPhase] = useState<CovenantPhase>(null)
   const [lockCountdown, setLockCountdown] = useState<number | null>(null)
   const [fundingCountdown, setFundingCountdown] = useState<number | null>(null)
   // Visual dead seats - only updates AFTER death animation completes to prevent spoilers
@@ -115,14 +143,25 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   fetchRoomRef.current = fetchRoom
 
   // Covenant funding: ask the server to begin non-custodial funding for my seat.
-  // Reuses the existing depositSent/depositFailed waiting/failed UI. Idempotent via covenantStartedRef.
+  // Idempotent via covenantStartedRef. Nothing has been sent at this point: the server starts
+  // funding (covenant:funding_start) only once the room is full, so the status is "waiting".
+  // depositSent stays false: it means a wallet-confirmed custodial deposit.
   const startCovenantFunding = useCallback(() => {
     if (!address || !ws.connected) return
     covenantStartedRef.current = true
+    if (!canSignPskt()) {
+      // Fail before any wallet request: the join input could never be signed.
+      setCovenantPhase(null)
+      setDepositSent(false)
+      setDepositFailed(true)
+      toastRef.current.error(COVENANT_UNSUPPORTED_MESSAGE)
+      return
+    }
     setDepositFailed(false)
-    setDepositSent(true)
+    setDepositSent(false)
+    setCovenantPhase('waiting')
     ws.send('covenant:funding_start_request', { roomId, walletAddress: address })
-  }, [address, ws, roomId])
+  }, [address, ws, roomId, canSignPskt])
 
   useEffect(() => {
     if (!initializing && !connected) {
@@ -207,9 +246,11 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     })
 
     // --- Covenant (non-custodial) funding flow (config.deposit.covenant) ---
-    // Reset local "started" state so the user can retry after any covenant failure.
+    // Show the failed state with its Retry button after any covenant failure.
+    // covenantStartedRef stays set: the Retry button restarts funding explicitly, so a
+    // rejected or failed wallet request is never re-requested automatically.
     const resetCovenantForRetry = () => {
-      covenantStartedRef.current = false
+      setCovenantPhase(null)
       setDepositSent(false)
       setDepositFailed(true)
     }
@@ -221,6 +262,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       (payload: { roomId: string; seatIndex: number; walletAddress: string; perInput: string }) => {
         if (!address || payload.roomId !== roomId || payload.walletAddress !== address) return
         const myAddress = address
+        setCovenantPhase('wallet')
         void (async () => {
           try {
             // a. 192-byte secret, hex-encoded, kept in a ref for the submit (+ later verification).
@@ -232,9 +274,11 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
             // b. connected account public key.
             const publicKeyHex = await getPublicKey()
             // c. prep the exact-value UTXO by self-sending (server locates it by amount === perInput).
+            //    sendKaspa resolves only with the wallet's real transaction id.
             await sendKaspa(myAddress, Number(payload.perInput))
             // d. reveal secret + pubkey.
             ws.send('covenant:submit', { roomId, walletAddress: myAddress, secretHex, publicKeyHex })
+            setCovenantPhase('prepared')
           } catch (err) {
             resetCovenantForRetry()
             const message = err instanceof Error ? err.message : 'Covenant funding failed'
@@ -258,6 +302,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       }) => {
         if (!address || payload.roomId !== roomId || payload.walletAddress !== address) return
         const myAddress = address
+        setCovenantPhase('wallet')
         void (async () => {
           try {
             const signedJson = await signPskt(payload.txJsonString, [
@@ -270,6 +315,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
               )
             }
             ws.send('covenant:sign_result', { roomId, walletAddress: myAddress, scriptSigHex })
+            setCovenantPhase('signed')
           } catch (err) {
             resetCovenantForRetry()
             const message = err instanceof Error ? err.message : 'Covenant signing failed'
@@ -319,6 +365,11 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
 
   const joinRoom = async () => {
     if (!address || !room) return
+
+    if (config.deposit.covenant && !canSignPskt()) {
+      toast.error(COVENANT_UNSUPPORTED_MESSAGE)
+      return
+    }
 
     if (!ws.connected) {
       toast.warning('Connecting to server, please try again...')
@@ -379,7 +430,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
         // Do NOT sendKaspa / submit_client_seed as a deposit; instead kick off the covenant
         // funding flow (the funding_start_request → funding_start → submit → sign handshake).
         if (config.deposit.covenant) {
-          toast.info('Seat reserved. Starting covenant funding...')
+          toast.info('Seat reserved. Your wallet will ask for approval when the chamber is full.')
           startCovenantFunding()
           return
         }
@@ -864,7 +915,30 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
           </Card>
         )}
 
-        {isInRoom && !mySeat?.confirmed && !joining && !depositSent && room.state !== 'ABORTED' && (
+        {isInRoom && !mySeat?.confirmed && !joining && covenantPhase && room.state !== 'ABORTED' && (
+          <Card className="border-gold/30 bg-gold-muted" data-testid="covenant-funding-status">
+            <CardContent>
+              <div className="flex flex-col items-center gap-2">
+                <div className="flex items-center gap-3">
+                  <div className="w-4 h-4 border-2 border-gold border-t-transparent rounded-full animate-spin" />
+                  <p className="text-gold font-mono text-sm uppercase tracking-wider">
+                    {COVENANT_PHASE_COPY[covenantPhase].title}
+                  </p>
+                </div>
+                <p className="text-ash text-xs text-center">
+                  {COVENANT_PHASE_COPY[covenantPhase].body}
+                </p>
+                {fundingCountdown !== null && fundingCountdown > 0 && (
+                  <p className="text-ash text-xs">
+                    Room expires in {fundingCountdown}s
+                  </p>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {isInRoom && !mySeat?.confirmed && !joining && !depositSent && !covenantPhase && room.state !== 'ABORTED' && (
           <Card className={depositFailed ? "border-blood/30 bg-blood-muted" : "border-gold/30 bg-gold-muted"}>
             <CardContent>
               <div className="flex flex-col items-center gap-4">

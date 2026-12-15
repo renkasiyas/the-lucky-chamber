@@ -5,6 +5,7 @@
 
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react'
 import type { KaswareWallet } from '../types/kasware'
+import { transactionIdFrom, walletCanSignPskt } from '../lib/wallet-result'
 
 // Expected network from environment (mainnet or testnet-10)
 const EXPECTED_NETWORK = process.env.NEXT_PUBLIC_NETWORK || 'mainnet'
@@ -27,6 +28,8 @@ interface KaswareContextValue {
   sendKaspa: (toAddress: string, amount: number) => Promise<string>
   signPskt: (txJsonString: string, signInputs: Array<{ index: number; sighashType: number }>) => Promise<string>
   getPublicKey: () => Promise<string>
+  /** True when the injected wallet exposes signPskt (needed for covenant joins). */
+  canSignPskt: () => boolean
   error: string | null
   showWalletModal: boolean
   closeWalletModal: () => void
@@ -183,7 +186,12 @@ export function KaswareProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const txId = await kasware.sendKaspa(toAddress, amount)
+        const result = await kasware.sendKaspa(toAddress, amount)
+        const txId = transactionIdFrom(result)
+        if (!txId) {
+          // Never report a send without the wallet's transaction id.
+          throw new Error('Wallet did not return a transaction id')
+        }
         return txId
       } catch (err: unknown) {
         // Log full error for debugging wallet API issues
@@ -212,11 +220,16 @@ export function KaswareProvider({ children }: { children: ReactNode }) {
       if (!kasware || !connected) {
         throw new Error('Wallet not connected')
       }
+      if (!walletCanSignPskt(kasware)) {
+        throw new Error('This wallet cannot sign the chamber pot transaction')
+      }
 
       return await kasware.signPskt({ txJsonString, options: { signInputs } })
     },
     [getKasware, connected]
   )
+
+  const canSignPskt = useCallback(() => walletCanSignPskt(getKasware()), [getKasware])
 
   // Fetch the connected account's public key (hex) — needed for covenant funding submit.
   const getPublicKey = useCallback(async (): Promise<string> => {
@@ -357,6 +370,7 @@ export function KaswareProvider({ children }: { children: ReactNode }) {
         sendKaspa,
         signPskt,
         getPublicKey,
+        canSignPskt,
         error,
         showWalletModal,
         closeWalletModal,
