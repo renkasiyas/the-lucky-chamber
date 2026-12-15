@@ -21,7 +21,7 @@ import { GameFinishedOverlay } from '../../../components/game/GameFinishedOverla
 import type { Room, Seat } from '../../../../shared/index'
 import { formatKAS, calculatePayouts } from '../../../lib/format'
 import { transactionIdFrom } from '../../../lib/wallet-result'
-import { useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
+import { acceptOffer, useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
 import type { CovenantState } from '../../../../shared/covenant/protocol'
 import config from '../../../lib/config'
 
@@ -287,6 +287,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
 
     try {
       setJoining(true)
+      if (config.deposit.covenant) acceptOffer(roomId, address, room)
 
       const joinResult = await new Promise<{ success: boolean; room?: Room; error?: string }>((resolve) => {
         let resolved = false

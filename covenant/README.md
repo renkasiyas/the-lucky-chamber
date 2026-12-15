@@ -31,6 +31,13 @@ More revealing players means an earlier forfeit deadline, so a complete set alwa
 A losing player can refuse to open their shard. They still lose their stake, but the others get their stakes back
 instead of winnings.
 
+A server that also plays a seat can stall a game and close it with a forfeit that leaves out players who did
+answer, burning their stakes. It cannot take those stakes, and it loses its own cut, but the script cannot tell who
+was really missing. Preventing that needs reveals recorded on chain.
+
+Browsers check three things with a public Kaspa API rather than the game server: the deadlines before signing, that
+the pot is funded before opening any shard, and that a deadline has passed before releasing a whole secret.
+
 ## Files
 
 - `src/lib.rs` writes the Silverscript source for 2 to 6 players and turns it into templates with named slots.

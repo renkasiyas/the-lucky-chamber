@@ -83,9 +83,19 @@ export function joinTransaction(pot: Pot, coins: Outpoint[], id: string) {
 
 // ── player rules ─────────────────────────────────────────────────────────────
 
+export interface Agreement {
+  stake: string
+  houseBps: number
+  seats: number
+}
+
 /** Kept by the player's browser for one room, written before the matching message is sent. */
 export interface PlayerRecord {
   secret: string
+  /** the offer the player accepted when they entered; later server data cannot change it */
+  agreed?: Agreement
+  /** set once an independent source showed the signed pot funded on chain */
+  potVerified?: boolean
   coinTxid?: string
   terms?: PotTerms
   signedAt?: number
@@ -100,19 +110,35 @@ const MAX_REFUND_WAIT = 144_000
 export interface Expected {
   address: string
   network: string
-  stake: bigint
-  houseBps: number
-  seats: number
   daaScore: number
+}
+
+/** DAA score a funded pot must have on top of it before a player opens anything (10 seconds). */
+const MIN_POT_DEPTH = 100
+
+/**
+ * Is the signed pot really on chain? Until it is, a dishonest server could collect shards, work out the
+ * result, and fund the pot only when it likes the answer. `coins` must not come from the game server.
+ */
+export function potIsFunded(pot: Pot, coins: Array<{ amount: bigint; blockDaaScore: number }>, daaScore: number): boolean {
+  return coins.some((c) => c.amount === pot.amount && daaScore - c.blockDaaScore >= MIN_POT_DEPTH)
+}
+
+/** May this player release their whole secret yet? Only once the first forfeit deadline has really passed. */
+export function releaseIsDue(terms: PotTerms, daaScore: number): boolean {
+  return daaScore >= terms.forfeitDaa[terms.forfeitDaa.length - 1]
 }
 
 /** Returns why these terms must not be signed, or null when they are exactly what the player agreed to. */
 export function rejectTerms(state: CovenantState, record: PlayerRecord, expected: Expected): string | null {
   const terms = state.terms
+  const agreed = record.agreed
   if (!terms) return 'the pot terms are missing'
+  if (!agreed) return 'this browser has no record of the offer you accepted'
+  if (record.terms && !sameTerms(record.terms, terms)) return 'the pot changed after you signed it'
   const n = terms.commits.length
   const mine = state.seats.findIndex((s) => s.address === expected.address)
-  if (n !== expected.seats || state.seats.length !== n) return 'the number of players changed'
+  if (n !== agreed.seats || state.seats.length !== n) return 'the number of players changed'
   if (mine < 0 || terms.payoutAddresses[mine] !== expected.address) return 'the pot does not pay your address'
   if (terms.commits[mine] !== commitOf(shardHashes(record.secret))) return 'the pot does not use your commitment'
   if (new Set(terms.commits).size !== n) return 'two players share a commitment'
@@ -123,8 +149,8 @@ export function rejectTerms(state: CovenantState, record: PlayerRecord, expected
   }
   if (commitOf(state.serverHashes) !== terms.serverCommit) return 'the house commitment does not match'
   if (terms.network !== expected.network) return 'the pot is on another network'
-  if (BigInt(terms.stake) !== expected.stake) return 'the entry amount changed'
-  if (terms.houseBps !== expected.houseBps) return 'the house cut changed'
+  if (BigInt(terms.stake) !== BigInt(agreed.stake)) return 'the entry amount changed'
+  if (terms.houseBps !== agreed.houseBps) return 'the house cut changed'
   if (BigInt(terms.fee) !== settleFee(n)) return 'the network fee changed'
   if (terms.forfeitDaa.length !== n - 1) return 'the deadlines are incomplete'
   const ordered = [...terms.forfeitDaa].reverse()
@@ -145,6 +171,7 @@ export type PlayerAction =
   | { kind: 'fund' }
   | { kind: 'commit'; hashes: string[] }
   | { kind: 'sign' }
+  | { kind: 'verify-pot' }
   | { kind: 'reveal'; round: number; shard: string }
   | { kind: 'release'; secret: string }
 
@@ -165,6 +192,7 @@ export function nextAction(state: CovenantState, address: string, record: Player
 
   // Only ever open a secret for the exact pot this browser checked and signed.
   if (!state.terms || !record.terms || !sameTerms(state.terms, record.terms) || !state.potTxid) return wait
+  if (!record.potVerified) return { kind: 'verify-pot' }
   const mySeat = me.index
   const pot = buildPot(record.terms)
   for (let round = 1; round <= ROUNDS; round++) {

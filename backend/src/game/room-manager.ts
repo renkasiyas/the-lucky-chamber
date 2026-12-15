@@ -1347,8 +1347,10 @@ export class RoomManager {
 
     logRoomEvent('Room aborted, processing refunds', roomId)
 
-    // Before funding, every player still holds their own coins, so there is nothing to refund.
-    if (this.covenant) {
+    // Before funding, every player still holds their own coins, so there is nothing to refund. Confirmed
+    // seats without a covenant game are deposits from before the switch; those are refunded below.
+    const custodial = !sqliteGameStore.find(roomId) && room.seats.some((s) => s.confirmed)
+    if (this.covenant && !custodial) {
       store.updateRoom(roomId, { refundTxIds: [] })
       if (this.covenant.has(roomId)) this.covenant.cancel(roomId) // reports completion through handleCovenantClosed
       else this.onRoomCompleted?.(roomId)
@@ -1467,6 +1469,10 @@ export class RoomManager {
 
     let recoveredCount = 0
     let refundedCount = 0
+
+    if (!this.covenant && sqliteGameStore.unfinished().some((g) => g.joinSentAt !== null)) {
+      throw new Error('COVENANT_ENABLED is off, but funded covenant pots are still open. Turn it on until they close.')
+    }
 
     const resumed = new Set<string>()
     for (const game of this.covenant?.resume() ?? []) {

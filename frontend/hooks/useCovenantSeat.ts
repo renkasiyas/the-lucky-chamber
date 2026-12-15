@@ -4,9 +4,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   COVENANT_COMMIT, COVENANT_ERROR, COVENANT_RELEASE, COVENANT_REVEAL, COVENANT_SIGNED, COVENANT_STATE, COVENANT_SYNC,
-  joinTransaction, nextAction, rejectTerms, sameTerms, type CovenantState, type PlayerRecord,
+  joinTransaction, nextAction, potIsFunded, rejectTerms, releaseIsDue, sameTerms, type Agreement, type CovenantState, type PlayerRecord,
 } from '../../shared/covenant/protocol'
 import { SECRET_BYTES, buildPot } from '../../shared/covenant/pot'
+import { seatInput } from '../../shared/covenant/amounts'
 import { toHex } from '../../shared/covenant/bytes'
 import config from '../lib/config'
 
@@ -23,7 +24,7 @@ interface Options {
   roomId: string
   address: string | null
   /** what the player saw when they entered */
-  room: { seatPrice: number; houseCutPercent: number; maxPlayers: number } | null
+  room: Offer | null
   seated: boolean
   sendKaspa: (to: string, sompi: number) => Promise<string>
   signJoin: (txJson: string, index: number) => Promise<string>
@@ -44,6 +45,34 @@ function saveRecord(roomId: string, address: string, record: PlayerRecord): void
   localStorage.setItem(key, JSON.stringify(record))
   // Losing the secret after signing could cost the stake, so prove it was stored.
   if (localStorage.getItem(key) === null) throw new Error('This browser cannot store your game secret')
+}
+
+interface Offer {
+  seatPrice: number
+  houseCutPercent: number
+  maxPlayers: number
+}
+
+const agreementFor = (offer: Offer): Agreement => ({
+  stake: String(Math.round(offer.seatPrice * 1e8)),
+  houseBps: Math.round(offer.houseCutPercent * 100),
+  seats: offer.maxPlayers,
+})
+
+/** Records the offer on screen, with a fresh secret. The first offer a player accepts for a room is the only one. */
+export function acceptOffer(roomId: string, address: string, offer: Offer): PlayerRecord {
+  const existing = loadRecord(roomId, address)
+  if (existing) return existing
+  const record = { secret: toHex(crypto.getRandomValues(new Uint8Array(SECRET_BYTES))), agreed: agreementFor(offer) }
+  saveRecord(roomId, address, record)
+  return record
+}
+
+async function coinsAt(address: string): Promise<Array<{ amount: bigint; blockDaaScore: number }>> {
+  const response = await fetch(`${config.kaspaApi.baseUrl}/addresses/${address}/utxos`, { cache: 'no-store' })
+  if (!response.ok) throw new Error('The Kaspa network check is unavailable')
+  const coins = (await response.json()) as Array<{ utxoEntry: { amount: string; blockDaaScore: string } }>
+  return coins.map(({ utxoEntry }) => ({ amount: BigInt(utxoEntry.amount), blockDaaScore: Number(utxoEntry.blockDaaScore) }))
 }
 
 async function independentDaaScore(): Promise<number> {
@@ -78,20 +107,20 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
       ws.send(event, { roomId, ...payload })
     }
     try {
-      const record = loadRecord(roomId, address)
+      // Quick-match players land here already seated, so the first offer shown is the one they accepted.
+      const record = acceptOffer(roomId, address, room)
       const action = nextAction(current, address, record, Date.now())
       if (action.kind === 'fund') {
         if (halted.current) return
-        const fresh: PlayerRecord = record ?? { secret: toHex(crypto.getRandomValues(new Uint8Array(SECRET_BYTES))) }
-        saveRecord(roomId, address, fresh)
+        const { stake, seats } = record.agreed!
         setPhase('wallet-coin')
-        const coinTxid = await sendKaspa(address, Number(current.seatInput))
-        saveRecord(roomId, address, { ...fresh, coinTxid })
+        const coinTxid = await sendKaspa(address, Number(seatInput(BigInt(stake), seats)))
+        saveRecord(roomId, address, { ...record, coinTxid })
         setPhase('coin-sent')
       } else if (action.kind === 'commit') {
         setPhase('coin-sent')
         send(COVENANT_COMMIT, 'commit', { hashes: action.hashes })
-      } else if (action.kind === 'sign' && record) {
+      } else if (action.kind === 'sign') {
         if (record.signature && record.terms && sameTerms(record.terms, current.terms!)) {
           setPhase('signed')
           send(COVENANT_SIGNED, 'sign', { signatureScript: record.signature })
@@ -102,9 +131,6 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         const refusal = rejectTerms(current, record, {
           address,
           network: config.network,
-          stake: BigInt(Math.round(room.seatPrice * 1e8)),
-          houseBps: Math.round(room.houseCutPercent * 100),
-          seats: room.maxPlayers,
           daaScore: await independentDaaScore(),
         })
         if (refusal) throw new Error(`Your entry was not signed: ${refusal}.`)
@@ -115,9 +141,18 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         saveRecord(roomId, address, { ...record, terms, signedAt: Date.now(), signature: signatureScript })
         send(COVENANT_SIGNED, 'sign', { signatureScript })
         setPhase('signed')
+      } else if (action.kind === 'verify-pot') {
+        // An outage here only delays the reveal; the next sync tries again.
+        const pot = buildPot(record.terms!)
+        const checks = await Promise.all([coinsAt(pot.address), independentDaaScore()]).catch(() => null)
+        if (!checks || !potIsFunded(pot, checks[0], checks[1])) return
+        saveRecord(roomId, address, { ...record, potVerified: true })
+        ws.send(COVENANT_SYNC, { roomId })
       } else if (action.kind === 'reveal') {
         send(COVENANT_REVEAL, `reveal-${action.round}`, { round: action.round, shard: action.shard })
       } else if (action.kind === 'release') {
+        const daaScore = await independentDaaScore().catch(() => 0)
+        if (!releaseIsDue(record.terms!, daaScore)) return
         send(COVENANT_RELEASE, 'release', { secret: action.secret })
       } else if (current.seats.some((s) => s.address === address && s.signed)) {
         setPhase('signed')

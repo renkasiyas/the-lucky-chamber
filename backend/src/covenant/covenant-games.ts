@@ -39,7 +39,11 @@ export interface CovenantGame {
   funded: boolean
   open: OpenShards
   fired: number
-  releaseRequested: boolean
+  releaseRequestedAt: number | null
+  /** the closing transaction last tried, saved before sending so a lost reply can be matched on chain */
+  attempt: { kind: 'resolve' | 'forfeit' | 'refund'; txid: string } | null
+  /** since when every check has found no pot output */
+  absentSince: number | null
   decidedAt: number | null
   settlementSentAt: number | null
   result: CovenantState['result']
@@ -66,6 +70,12 @@ const FORFEIT_STEP = 600 // each further missing player delays the forfeit by a 
 const BOT_SPLIT_FEE = 300_000n
 const COIN_WAIT_MS = 45_000
 const JOIN_GRACE_MS = 60_000
+/** How long a refused join must stay absent from the chain before the game is called off. */
+const JOIN_GIVE_UP_MS = 5 * 60_000
+/** How long connected players get to answer a release request before anyone's stake can be burned. */
+const RELEASE_WINDOW_MS = 2 * 60_000
+/** Without proof of the closing transaction, a pot must stay absent this long before we stop watching it. */
+const ABSENT_MS = 30 * 60_000
 const SETTLE_RETRY_MS = 30_000
 /** A decided game is settled by the room once results are shown; after this the watcher does it. */
 const SETTLE_FALLBACK_MS = 120_000
@@ -80,6 +90,7 @@ export class CovenantGames {
   private waiters = new Map<string, Set<() => void>>()
   private timer: NodeJS.Timeout | null = null
   private watching = false
+  private readonly startedAt = Date.now()
 
   constructor(
     private chain: Chain,
@@ -136,7 +147,7 @@ export class CovenantGames {
       }),
       terms: null, joinId: null, joinSentAt: null, funded: false,
       open: { server: [], seats: room.seats.map(() => []) },
-      fired: 0, releaseRequested: false, decidedAt: null, settlementSentAt: null, result: null, finished: false,
+      fired: 0, releaseRequestedAt: null, attempt: null, absentSince: null, decidedAt: null, settlementSentAt: null, result: null, finished: false,
     }
     settleFee(game.seats.length) // throws on an unsupported seat count
     this.games.set(room.id, game)
@@ -205,7 +216,7 @@ export class CovenantGames {
   release(roomId: string, address: string, secret: unknown): void {
     const game = this.require(roomId)
     const seat = this.playerSeat(game, address)
-    if (game.stage !== 'playing' || !game.releaseRequested || seat.secret) return
+    if (game.stage !== 'playing' || game.releaseRequestedAt === null || seat.secret) return
     if (!isHex(secret, SECRET_BYTES) || commitOf(shardHashes(secret)) !== commitOf(seat.hashes!)) throw new Error('Invalid secret')
     seat.secret = secret
     // A released secret can also complete the rounds this player still owed.
@@ -291,33 +302,63 @@ export class CovenantGames {
       } catch (err) {
         if (/already|timeout|timed out|disconnect|connection|not connected/i.test(message(err))) return
         if (await this.potExists(game)) return this.markFunded(game)
+        if (Date.now() - game.joinSentAt! < JOIN_GIVE_UP_MS) return
         logger.warn('Covenant join refused, game called off', { roomId: game.roomId, error: message(err) })
         this.callOff(game)
       }
       return
     }
+    if (!potExists) return this.reconcileAbsentPot(game)
+    if (game.absentSince !== null) {
+      game.absentSince = null
+      this.store.save(game)
+    }
     if (game.result) {
-      if (!potExists) return this.finish(game)
       if (Date.now() - (game.settlementSentAt ?? 0) > SETTLE_RETRY_MS) await this.close(game)
       return
-    }
-    if (!potExists) {
-      // Anyone holding the opened shards may settle; the script forces the same payouts whoever does it.
-      const decided = deathRound(this.pot(game), game.open) !== null
-      if (Date.now() - game.joinSentAt! < JOIN_GRACE_MS) return
-      game.result = { kind: decided ? 'resolve' : 'refund', txid: null }
-      return this.finish(game)
     }
     if (game.decidedAt !== null) {
       if (Date.now() - game.decidedAt > SETTLE_FALLBACK_MS) await this.close(game)
       return
     }
     const daa = await this.chain.daaScore()
-    if (!game.releaseRequested && daa >= game.terms!.forfeitDaa[game.seats.length - 2]) {
-      game.releaseRequested = true
+    if (game.releaseRequestedAt === null && daa >= game.terms!.forfeitDaa[game.seats.length - 2]) {
+      game.releaseRequestedAt = Date.now()
       this.changed(game)
     }
-    if (game.releaseRequested) await this.close(game, daa)
+    if (game.releaseRequestedAt !== null) await this.close(game, daa)
+  }
+
+  /**
+   * A missing pot output may mean "spent" or only that this node is behind. Stop watching when a payout from
+   * our closing transaction is on chain, or when the pot has stayed missing for a long time.
+   */
+  private async reconcileAbsentPot(game: CovenantGame): Promise<void> {
+    const closing = game.result?.txid ? game.result : game.attempt
+    if (closing && (await this.paidBy(game, closing.txid!))) {
+      game.result = closing
+      return this.finish(game)
+    }
+    if (game.absentSince === null) {
+      game.absentSince = Date.now()
+      this.store.save(game)
+    }
+    if (Date.now() - game.absentSince < ABSENT_MS) return
+    logger.warn('Covenant pot was closed by a transaction this server did not send', { roomId: game.roomId, pot: this.pot(game).address })
+    game.result ??= { kind: deathRound(this.pot(game), game.open) !== null ? 'resolve' : 'refund', txid: null }
+    this.finish(game)
+  }
+
+  private async paidBy(game: CovenantGame, txid: string): Promise<boolean> {
+    for (const address of [...game.terms!.payoutAddresses, game.terms!.houseAddress]) {
+      if ((await this.chain.coins(address)).some((c) => c.transactionId === txid)) return true
+    }
+    return false
+  }
+
+  /** Counted from this process's start too, so time spent offline never uses up a player's chance to answer. */
+  private releaseWindowOver(game: CovenantGame): boolean {
+    return game.releaseRequestedAt !== null && Date.now() - Math.max(game.releaseRequestedAt, this.startedAt) >= RELEASE_WINDOW_MS
   }
 
   /** Picks the best closing the opened secrets and the clock allow, and sends it. */
@@ -332,15 +373,15 @@ export class CovenantGames {
       lockTime: settlement.lockTime,
     }
     const firstSend = game.result === null
+    game.attempt = { kind, txid: await this.chain.transactionId(tx) }
+    this.store.save(game)
     let txid: string
     try {
       txid = await this.chain.submit(tx)
     } catch (err) {
-      if (await this.potExists(game)) {
-        logger.error('Covenant settlement was not accepted; it will be retried', { roomId: game.roomId, kind, error: message(err) })
-        return
-      }
-      txid = await this.chain.transactionId(tx)
+      // It may still have been accepted; the watcher looks for this transaction's payouts and retries if needed.
+      logger.error('Covenant settlement was not confirmed by the node; it will be checked and retried', { roomId: game.roomId, kind, error: message(err) })
+      return
     }
     game.result = { kind, txid }
     game.stage = 'closed'
@@ -359,7 +400,7 @@ export class CovenantGames {
     }
     const secrets = game.seats.map((s) => s.secret)
     const released = secrets.filter(Boolean).length
-    if (game.releaseRequested && released > 0 && released < pot.seats && daa > pot.terms.forfeitDaa[released - 1]) {
+    if (this.releaseWindowOver(game) && released > 0 && released < pot.seats && daa > pot.terms.forfeitDaa[released - 1]) {
       return { kind: 'forfeit', settlement: forfeitSettlement(pot, game.serverSecret, secrets) }
     }
     return daa > pot.terms.refundDaa ? { kind: 'refund', settlement: refundSettlement(pot) } : null
@@ -367,7 +408,7 @@ export class CovenantGames {
 
   /** Opened shards, extended by released secrets once a stalled game is being closed. */
   private knownShards(game: CovenantGame): OpenShards {
-    if (!game.releaseRequested) return game.open
+    if (game.releaseRequestedAt === null) return game.open
     const all = (secret: string) => Array.from({ length: ROUNDS }, (_, i) => shardOf(secret, i + 1))
     return { server: all(game.serverSecret), seats: game.seats.map((s, i) => (s.secret ? all(s.secret) : game.open.seats[i])) }
   }
@@ -573,7 +614,7 @@ export class CovenantGames {
       potTxid: game.funded ? game.joinId : null,
       open: game.open,
       fired: game.fired,
-      releaseRequested: game.releaseRequested,
+      releaseRequested: game.releaseRequestedAt !== null,
       waitingFor: game.stage === 'playing' && game.fired >= round ? (missing.includes(shooter) ? [shooter] : missing) : [],
       result: game.result,
     }

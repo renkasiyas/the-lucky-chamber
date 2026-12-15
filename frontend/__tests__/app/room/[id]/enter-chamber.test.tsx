@@ -205,11 +205,16 @@ describe('Enter Chamber', () => {
     const messages = (event: string) => sent.filter((m) => m.event === event)
     const signer = () => wallet({ signJoin: vi.fn(async () => SIGNATURE) })
 
+    let potCoins: unknown[] = []
+
     beforeEach(() => {
       localStorage.clear()
+      potCoins = []
       vi.mocked(global.fetch).mockImplementation(async (url) =>
         (String(url).includes('/info/blockdag')
           ? { ok: true, json: async () => ({ virtualDaaScore: String(DAA) }) }
+          : String(url).includes('/utxos')
+          ? { ok: true, json: async () => potCoins }
           : { ok: true, json: async () => ({ room: lobbyRoom() }) }) as Response
       )
     })
@@ -254,6 +259,7 @@ describe('Enter Chamber', () => {
     it.each([
       ['another payout address', { payoutAddresses: [addressFor('44'), addressFor('22')] }],
       ['a past deadline', { forfeitDaa: [DAA - 1] }],
+      ['a bigger house cut', { houseBps: 9900 }],
       ['a higher fee', { fee: '2000000000' }],
     ])('refuses to sign a pot with %s', async (_name, change) => {
       const kasware = signer()
@@ -272,6 +278,11 @@ describe('Enter Chamber', () => {
       const playing: CovenantState = { ...signing, stage: 'playing', potTxid: signing.joinId, open: { server: [shardOf(HOUSE, 1)], seats: [[], []] } }
       await push(playing)
       expect(messages('covenant:reveal')).toHaveLength(0)
+      await push({ ...playing, fired: 1 })
+      expect(messages('covenant:reveal')).toHaveLength(0) // the server says funded, the network does not
+      potCoins = [{ utxoEntry: { amount: '5000000000', blockDaaScore: String(DAA - 200) } }]
+      await push({ ...playing, fired: 1 })
+      await waitFor(() => expect(record().potVerified).toBe(true))
       await push({ ...playing, fired: 1 })
       expect(messages('covenant:reveal')[0].payload).toEqual({ roomId: ROOM_ID, round: 1, shard: shardOf(record().secret, 1) })
     })

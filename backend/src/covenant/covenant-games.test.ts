@@ -16,7 +16,7 @@ import type { GameStore } from './game-store.js'
 import { addressFromP2sh } from '../../../shared/covenant/address.js'
 import { SECRET_BYTES, buildPot, shardHashes, shardOf } from '../../../shared/covenant/pot.js'
 import { seatInput } from '../../../shared/covenant/amounts.js'
-import { joinTransaction, nextAction, rejectTerms, type CovenantState, type PlayerRecord } from '../../../shared/covenant/protocol.js'
+import { joinTransaction, nextAction, potIsFunded, rejectTerms, releaseIsDue, type CovenantState, type PlayerRecord } from '../../../shared/covenant/protocol.js'
 
 const wasm = createRequire(import.meta.url)('kaspa-wasm') as any
 const STAKE = 2_500_000_000n
@@ -70,6 +70,7 @@ class MemoryStore implements GameStore {
 /** A player driven only by the shared client rules, exactly as the browser is. */
 class Player {
   record: PlayerRecord = { secret: crypto.randomBytes(SECRET_BYTES).toString('hex') }
+  agree(seats: number) { this.record.agreed = { stake: STAKE.toString(), houseBps: 500, seats } }
   address = address()
   silentFrom = Infinity
   refusal: string | null = null
@@ -79,11 +80,18 @@ class Player {
     if (action.kind === 'fund') { chain.fund(this.address, BigInt(state.seatInput)); this.record.coinTxid = 'sent'; return this.act(games, chain, state) }
     if (action.kind === 'commit') return games.commit(state.roomId, this.address, action.hashes)
     if (action.kind === 'sign') {
-      this.refusal = rejectTerms(state, this.record, { address: this.address, network: 'testnet-10', stake: STAKE, houseBps: 500, seats: state.seats.length, daaScore: chain.daa })
+      this.refusal = rejectTerms(state, this.record, { address: this.address, network: 'testnet-10', daaScore: chain.daa })
       if (this.refusal) return
       this.record.terms = state.terms!
       this.record.signedAt = Date.now()
       return games.sign(state.roomId, this.address, `41${'cd'.repeat(64)}81`)
+    }
+    if (action.kind === 'verify-pot') {
+      const pot = buildPot(this.record.terms!)
+      const coins = (await chain.coins(pot.address)).map((c) => ({ amount: c.amount, blockDaaScore: 0 }))
+      if (!potIsFunded(pot, coins, chain.daa)) return
+      this.record.potVerified = true
+      return this.act(games, chain, state)
     }
     if (action.kind === 'reveal' && action.round < this.silentFrom) return games.reveal(state.roomId, this.address, action.round, action.shard)
     if (action.kind === 'release' && this.silentFrom === Infinity) return games.release(state.roomId, this.address, action.secret)
@@ -106,6 +114,7 @@ beforeEach(() => {
 
 async function seated(games: CovenantGames, humans: number, bots: number) {
   const players = Array.from({ length: humans }, () => new Player())
+  players.forEach((p) => p.agree(humans + bots))
   const botSeats = Array.from({ length: bots }, (_, i) => ({ address: address(), botId: `bot-${i}` }))
   botSeats.forEach((b) => chain.fund(b.address, 100_000_000_000n))
   const seats = [...players.map((p) => ({ address: p.address, botId: null })), ...botSeats].map((s, index) => ({ ...s, index }))
@@ -128,6 +137,12 @@ async function playRound(games: CovenantGames, players: Player[], round: number)
 async function playToDeath(games: CovenantGames, players: Player[], from = 1) {
   for (let round = from; round <= 6; round++) if ((await playRound(games, players, round))!.died) return round
   throw new Error('nobody died')
+}
+/** Runs the watcher as if `ms` had passed. */
+async function tickAfter(games: CovenantGames, ms: number) {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ms)
+  await games.tick()
+  clock.mockRestore()
 }
 const balance = async (addr: string) => (await chain.coins(addr)).reduce((n, c) => n + c.amount, 0n)
 
@@ -182,6 +197,8 @@ describe('covenant games', () => {
     players.forEach((p) => (p.now = 6 * 60_000))
     await everyoneActs(games, players)
     await games.tick()
+    expect(closed).toEqual([]) // everyone still has time to answer
+    await tickAfter(games, 3 * 60_000)
 
     expect(await shot).toBeNull()
     expect(closed).toMatchObject([{ kind: 'forfeit' }])
@@ -237,7 +254,7 @@ describe('covenant games', () => {
       await players[0].act(games, chain, games.state('room')!)
       chain.failNext = fail
       await players[1].act(games, chain, games.state('room')!)
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000)
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60_000)
       if (fail === 'reject') {
         chain.failNext = 'reject'
         chain.utxos.clear()
@@ -261,6 +278,53 @@ describe('covenant games', () => {
     expect(await games.settle('room')).toBeNull()
     expect(games.cancel('room')).toBe(false)
     expect(await games.settle('room')).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('gives a player their chance to answer before a bot-only forfeit, even after an outage', async () => {
+    const before = service()
+    const players = await seated(before, 1, 1)
+    await fundPot(before, players)
+    const pot = before.potOf('room')!
+    chain.daa = pot.terms.forfeitDaa[0] + 1
+    await before.tick()
+    const realNow = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow + 60 * 60_000)
+    const after = service() // back after an hour offline
+    after.resume()
+    await after.tick()
+    expect(closed).toEqual([])
+    players[0].now = 6 * 60_000
+    await everyoneActs(after, players)
+    await after.tick()
+    expect(closed).toMatchObject([{ kind: 'resolve' }])
+    clock.mockRestore()
+  })
+
+  it('keeps watching when a node briefly does not show the pot', async () => {
+    const games = service()
+    const players = await seated(games, 2, 0)
+    await fundPot(games, players)
+    const pot = games.potOf('room')!
+    const [key, hidden] = [...chain.utxos].find(([, u]) => u.address === pot.address)!
+    chain.utxos.delete(key)
+    await tickAfter(games, 2 * 60_000)
+    expect(games.holdsFunds('room')).toBe(true)
+    chain.utxos.set(key, hidden)
+    await playToDeath(games, players)
+    await games.settle('room')
+    expect(closed).toMatchObject([{ kind: 'resolve' }])
+  })
+
+  it('recognises its own payout when the reply was lost', async () => {
+    const games = service()
+    const players = await seated(games, 2, 0)
+    await fundPot(games, players)
+    await playToDeath(games, players)
+    chain.failNext = 'lost-reply'
+    expect(await games.settle('room')).toBeNull()
+    await games.tick()
+    expect(closed).toMatchObject([{ kind: 'resolve', txid: expect.stringMatching(/^[0-9a-f]{64}$/) }])
+    expect(games.holdsFunds('room')).toBe(false)
   })
 
   it('refuses reveals that are early, out of turn, or wrong', async () => {
@@ -295,7 +359,7 @@ describe('player rules', () => {
     await everyoneActs(games, players)
     const state = games.state('room')!
     expect(state.stage).toBe('signing')
-    const expected = { address: players[0].address, network: 'testnet-10', stake: STAKE, houseBps: 500, seats: 2, daaScore: chain.daa }
+    const expected = { address: players[0].address, network: 'testnet-10', daaScore: chain.daa }
     return { state, record: players[0].record, expected }
   }
 
@@ -311,6 +375,28 @@ describe('player rules', () => {
     ]
     for (const change of bad) expect(rejectTerms({ ...state, terms: { ...t, ...change } }, record, expected), JSON.stringify(change)).not.toBeNull()
     expect(seatInput(STAKE, 3) * 3n - STAKE * 3n).toBeGreaterThanOrEqual(1_000_000n)
+  })
+
+  it('holds the player to the offer they accepted and the pot they signed', async () => {
+    const { state, record, expected } = await signing()
+    expect(rejectTerms(state, { ...record, agreed: undefined }, expected)).not.toBeNull()
+    for (const change of [{ houseBps: 400 }, { stake: '1' }, { seats: 3 }]) {
+      expect(rejectTerms(state, { ...record, agreed: { ...record.agreed!, ...change } }, expected)).not.toBeNull()
+    }
+    const other = { ...state.terms!, refundDaa: state.terms!.refundDaa + 1 }
+    expect(rejectTerms({ ...state, terms: other }, record, expected)).toBeNull()
+    expect(rejectTerms({ ...state, terms: other }, { ...record, terms: state.terms! }, expected)).toMatch(/changed after/)
+  })
+
+  it('counts a pot as funded only with the full amount and enough depth', async () => {
+    const { state } = await signing()
+    const pot = buildPot(state.terms!)
+    expect(potIsFunded(pot, [], 1000)).toBe(false)
+    expect(potIsFunded(pot, [{ amount: pot.amount - 1n, blockDaaScore: 0 }], 1000)).toBe(false)
+    expect(potIsFunded(pot, [{ amount: pot.amount, blockDaaScore: 950 }], 1000)).toBe(false)
+    expect(potIsFunded(pot, [{ amount: pot.amount, blockDaaScore: 900 }], 1000)).toBe(true)
+    expect(releaseIsDue(pot.terms, pot.terms.forfeitDaa[0] - 1)).toBe(false)
+    expect(releaseIsDue(pot.terms, pot.terms.forfeitDaa[0])).toBe(true)
   })
 
   it('the join a player signs is the transaction the server sends, in the wallet format', async () => {
@@ -331,11 +417,12 @@ describe('player rules', () => {
   it('opens nothing for a pot that differs from the one it signed', async () => {
     const { state, record, expected } = await signing()
     const playing: CovenantState = { ...state, stage: 'playing', potTxid: 'x', fired: 1, open: { server: [], seats: [[], []] } }
-    const signed = { ...record, terms: state.terms!, signedAt: 0 }
+    const signed = { ...record, terms: state.terms!, signedAt: 0, potVerified: true }
     const saved = store.find('room') as CovenantGame
     const begun = { ...playing, open: { server: [shardOf(saved.serverSecret, 1)], seats: [[], []] } }
     expect(nextAction(begun, expected.address, signed, 0).kind).toBe('reveal')
     expect(nextAction(playing, expected.address, signed, 0).kind).toBe('wait')
+    expect(nextAction(begun, expected.address, { ...signed, potVerified: undefined }, 0).kind).toBe('verify-pot')
     expect(nextAction({ ...begun, fired: 0 }, expected.address, signed, 0).kind).toBe('wait')
     expect(nextAction({ ...begun, terms: { ...state.terms!, refundDaa: 5 } }, expected.address, signed, 0).kind).toBe('wait')
     expect(nextAction({ ...begun, open: { server: ['00'.repeat(32)], seats: [[], []] } }, expected.address, signed, 0).kind).toBe('wait')

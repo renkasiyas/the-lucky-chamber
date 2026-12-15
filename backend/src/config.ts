@@ -59,7 +59,7 @@ export const covenant = {
   enabled: getEnvBoolean('COVENANT_ENABLED', false),
   forfeitDelayDaa: getEnvNumber('COVENANT_FORFEIT_DELAY_DAA', 9_000), // 15 min: close without a missing player
   refundDelayDaa: getEnvNumber('COVENANT_REFUND_DELAY_DAA', 45_000), // 75 min: anyone may refund everyone
-  potDepthDaa: getEnvNumber('COVENANT_POT_DEPTH_DAA', 50), // 5 s: wait after the pot is seen before playing
+  potDepthDaa: getEnvNumber('COVENANT_POT_DEPTH_DAA', 120), // 12 s: players' browsers want 10 s on top of the pot
   lobbyTimeoutSeconds: getEnvNumber('COVENANT_LOBBY_TIMEOUT_SECONDS', 900),
   fundingTimeoutSeconds: getEnvNumber('COVENANT_FUNDING_TIMEOUT_SECONDS', 180),
 }

@@ -9,7 +9,7 @@ import path from 'path'
 import { createRequire } from 'module'
 import { buildPot, deathRound, shardHashes, shooterSeat } from '../shared/covenant/pot.ts'
 import { seatInput } from '../shared/covenant/amounts.ts'
-import { joinTransaction, nextAction, rejectTerms, type CovenantState, type PlayerRecord } from '../shared/covenant/protocol.ts'
+import { joinTransaction, nextAction, potIsFunded, rejectTerms, releaseIsDue, type CovenantState, type PlayerRecord } from '../shared/covenant/protocol.ts'
 
 const require = createRequire(path.resolve('package.json'))
 const wasm = require('kaspa-wasm')
@@ -134,15 +134,15 @@ class Player {
     this.busy = true
     try {
       const { roomId } = state
+      this.record ??= { secret: crypto.randomBytes(192).toString('hex'), agreed: { stake: String(STAKE_KAS * 1e8), houseBps: 500, seats: state.seats.length } }
       const action = nextAction(state, this.address, this.record, Date.now())
       if (action.kind === 'fund') {
-        this.record ??= { secret: crypto.randomBytes(192).toString('hex') }
         this.record.coinTxid = await send(this.key, [{ address: this.address, amount: BigInt(state.seatInput) }])
       } else if (action.kind === 'commit') this.once('covenant:commit', 'commit', { roomId, hashes: shardHashes(this.record!.secret) })
       else if (action.kind === 'sign') {
         const { virtualDaaScore } = await rpc.getServerInfo()
         const refusal = rejectTerms(state, this.record!, {
-          address: this.address, network: NETWORK, stake: BigInt(STAKE_KAS * 1e8), houseBps: 500, seats: state.seats.length, daaScore: Number(virtualDaaScore),
+          address: this.address, network: NETWORK, daaScore: Number(virtualDaaScore),
         })
         if (refusal) throw new Error(refusal)
         const join = joinTransaction(buildPot(state.terms!), state.seats.map((s) => s.coin!), state.joinId!)
@@ -152,8 +152,16 @@ class Player {
         this.record!.signedAt = Date.now()
         this.once('covenant:signed', 'sign', { roomId, signatureScript: wasm.createInputSignature(tx, seat, this.key, wasm.SighashType.AllAnyOneCanPay) })
       } else if (this.silent) return
+      else if (action.kind === 'verify-pot') {
+        // The same public API and response shape the browser uses.
+        const pot = buildPot(this.record.terms!)
+        const get = async (path: string) => (await fetch(`https://api-tn10.kaspa.org${path}`)).json() as Promise<any>
+        const [coins, dag] = await Promise.all([get(`/addresses/${pot.address}/utxos`), get('/info/blockdag')])
+        const seen = coins.map((c: any) => ({ amount: BigInt(c.utxoEntry.amount), blockDaaScore: Number(c.utxoEntry.blockDaaScore) }))
+        if (potIsFunded(pot, seen, Number(dag.virtualDaaScore))) this.record.potVerified = true
+      }
       else if (action.kind === 'reveal') this.once('covenant:reveal', `reveal${action.round}`, { roomId, round: action.round, shard: action.shard })
-      else if (action.kind === 'release') this.once('covenant:release', 'release', { roomId, secret: action.secret })
+      else if (action.kind === 'release' && releaseIsDue(this.record.terms!, Number((await rpc.getServerInfo()).virtualDaaScore))) this.once('covenant:release', 'release', { roomId, secret: action.secret })
     } catch (err: any) {
       log('player error', this.address.slice(-6), err?.message ?? String(err))
     } finally {
@@ -179,7 +187,7 @@ async function seat(players: Player[]): Promise<string> {
   return room.id
 }
 
-const roomOf = async (id: string) => ((await (await fetch(`${API}/rooms/${id}`)).json()) as any).room
+const roomOf = async (id: string) => fetch(`${API}/rooms/${id}`).then(async (r) => ((await r.json()) as any).room, () => null)
 const closedState = (p: Player, minutes = 5) =>
   waitFor('pot to close', minutes * 60_000, () => p.state?.stage === 'closed' && p.state.result?.txid && p.state)
 
@@ -217,7 +225,7 @@ const scenarios: Record<string, () => Promise<void>> = {
   async restart5() {
     const players = Array.from({ length: 5 }, () => player())
     const id = await seat(players)
-    await waitFor('first shot', 180_000, async () => (await roomOf(id)).state === 'PLAYING')
+    await waitFor('first shot', 180_000, async () => (await roomOf(id))?.state === 'PLAYING')
     server.kill('SIGKILL')
     log('restart5: server killed in round', (players[0].state?.open.server.length ?? 0) || 1)
     await sleep(3000)
