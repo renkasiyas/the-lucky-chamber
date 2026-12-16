@@ -286,7 +286,17 @@ const scenarios: Record<string, [players: number, run: () => Promise<void>]> = {
   bots6: [1, async () => {
     const p = player()
     p.connect(null, () => p.emit('join_queue', { mode: 'REGULAR', seatPrice: STAKE_KAS, walletAddress: p.address, wantsBots: true }))
+    const started = Date.now()
+    const bots: number[] = []
+    p.ws.on('message', (raw: Buffer) => {
+      const { event, payload } = JSON.parse(raw.toString())
+      const at = Math.round((Date.now() - started) / 1000)
+      if (event === 'queue:update' && payload.bots > bots.length) bots.push(at)
+      if (event === 'room:assigned') log('bots6: bots sat down after', bots.join(', '), 's; room after', at, 's')
+    })
     await finish('bots6', [p])
+    const room = await roomOf(p.state!.roomId)
+    if (room.seats.filter((s: any) => s.isBot).length !== 5) throw new Error('bot seats are not marked')
   }],
   restart5: [5, async () => {
     const players = Array.from({ length: 5 }, () => player())
@@ -364,7 +374,7 @@ async function main() {
 
   const want = 2_700_000_000n
   const testKeys = [
-    ...Array.from({ length: 17 }, (_, i) => playerKey(i)), ...Array.from({ length: 5 }, (_, i) => botKey(`bot${i + 1}`)), keyAt(`m/44'/111111'/9'/0/0`),
+    ...Array.from({ length: 17 }, (_, i) => playerKey(i)), ...Array.from({ length: 20 }, (_, i) => botKey(`bot${i + 1}`)), botKey('bot-bank'), keyAt(`m/44'/111111'/9'/0/0`),
   ]
   const sweep = async () => {
     for (const key of testKeys) {
@@ -393,7 +403,7 @@ async function main() {
   const failed: string[] = []
   for (const [name, [seats, run]] of Object.entries(scenarios)) {
     if (only.length && !only.includes(name)) continue
-    if (REMOTE && ['restart5', 'refund2', 'bots6'].includes(name)) { // these stop the server or fund its bots
+    if (REMOTE && ['restart5', 'refund2'].includes(name)) { // these stop the server
       log('skip', name, '(needs a local server)')
       if (only.length) failed.push(name)
       continue
@@ -401,7 +411,7 @@ async function main() {
     log('start', name)
     await sweep()
     nextKey = 0
-    if (name === 'bots6') await fund(testKeys.slice(17, 22))
+    if (name === 'bots6' && !REMOTE) await send(funder, [{ address: addressOf(botKey('bot-bank')), amount: 15_000_000_000n }]) // the server spreads it over five bots
     await fund(testKeys.slice(0, seats))
     await run().catch((err) => {
       failed.push(name)

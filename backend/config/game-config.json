@@ -5,7 +5,9 @@
     "seatPrice": 25,
     "minPlayers": 6,
     "maxPlayers": 6,
-    "timeoutSeconds": 180
+    "timeoutSeconds": 180,
+    "lobbySeconds": 60,
+    "botsAfterSeconds": 45
   },
   "customRoom": {
     "enabled": true,

@@ -285,7 +285,6 @@ describe('API Routes', () => {
 
       expect(res.status).toBe(200)
       expect(res.body.enabled).toBe(false)
-      expect(res.body.canEnable).toBe(true)
     })
 
     it('should return bot status when bot manager is set', async () => {
@@ -295,46 +294,6 @@ describe('API Routes', () => {
 
       expect(res.status).toBe(200)
       expect(res.body.enabled).toBe(true)
-    })
-  })
-
-  describe('POST /api/bots/toggle', () => {
-    it('should enable bots', async () => {
-      (global as any).botManager = {
-        start: vi.fn(),
-        stop: vi.fn(),
-      }
-
-      const res = await request(app)
-        .post('/api/bots/toggle')
-        .send({ enabled: true })
-
-      expect(res.status).toBe(200)
-      expect((global as any).botManager.start).toHaveBeenCalled()
-    })
-
-    it('should disable bots', async () => {
-      (global as any).botManager = {
-        start: vi.fn(),
-        stop: vi.fn(),
-      }
-
-      const res = await request(app)
-        .post('/api/bots/toggle')
-        .send({ enabled: false })
-
-      expect(res.status).toBe(200)
-      expect((global as any).botManager.stop).toHaveBeenCalled()
-    })
-
-    it('should work without bot manager', async () => {
-      (global as any).botManager = undefined
-
-      const res = await request(app)
-        .post('/api/bots/toggle')
-        .send({ enabled: true })
-
-      expect(res.status).toBe(200)
     })
   })
 })
