@@ -57,8 +57,9 @@ export default function LobbyPage() {
   const [queue, setQueue] = useState<{ people: number; bots: number; botsAt: number | null; fullAt: number | null }>({ people: 0, bots: 0, botsAt: null, fullAt: null })
   const [now, setNow] = useState(() => Date.now())
   const [inQueue, setInQueue] = useState(false)
-  const [botsEnabled, setBotsEnabled] = useState(false)
+  const [botsEnabled, setBotsEnabled] = useState<boolean | null>(null) // null until the server has answered
   const [acceptBots, setAcceptBots] = useState(true)
+  const withBots = botsEnabled === true && acceptBots
   const droppedFromQueue = useRef(false)
   const prevOnlineCountRef = useRef<number | null>(null)
   const toast = useToast()
@@ -116,9 +117,10 @@ export default function LobbyPage() {
     const fetchBotStatus = async () => {
       try {
         const response = await fetch(`${appConfig.api.baseUrl}/api/bots/status`)
-        if (response.ok) setBotsEnabled((await response.json()).enabled)
+        setBotsEnabled(response.ok && (await response.json()).enabled === true)
       } catch (err) {
         console.error('Failed to fetch bot status:', err)
+        setBotsEnabled(false)
       }
     }
     fetchBotStatus()
@@ -252,7 +254,7 @@ export default function LobbyPage() {
       walletAddress: address,
       mode: 'REGULAR',
       seatPrice: config.quickMatch.seatPrice,
-      wantsBots: acceptBots, // the server ignores this while it runs no bots
+      wantsBots: withBots, // only after the player was shown the choice
     })
   }
 
@@ -312,7 +314,6 @@ export default function LobbyPage() {
   const minPrice = config?.customRoom.minSeatPrice || 25
   const maxPrice = config?.customRoom.maxSeatPrice || 10000
 
-  const withBots = botsEnabled && acceptBots
   const secondsTo = (at: number) => Math.max(0, Math.ceil((at - now) / 1000))
   const waitingFor = !withBots || queue.fullAt === null || queue.botsAt === null
     ? 'Waiting for more players'
@@ -415,7 +416,7 @@ export default function LobbyPage() {
                   variant="primary"
                   size="lg"
                   fullWidth
-                  loading={loading}
+                  loading={loading || botsEnabled === null}
                   onClick={handleQuickMatch}
                 >
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

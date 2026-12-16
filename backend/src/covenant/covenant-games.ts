@@ -466,8 +466,9 @@ export class CovenantGames {
       try {
         await Promise.all(game.seats.filter((s) => s.botId && !s.coin).map((s) => this.fundBot(game, s)))
       } catch (err) {
-        // Nobody has paid yet; the room runs out its funding time and closes.
-        logger.error('Bots could not enter', { roomId: game.roomId, error: message(err) })
+        logger.error('Bots could not enter; the game is off and nobody has paid', { roomId: game.roomId, error: message(err) })
+        if (!game.finished) this.drop(game)
+        return
       }
       if (game.finished || game.seats.some((s) => !s.hashes || !s.coin)) return
       game.terms = {

@@ -139,8 +139,8 @@ export class BotManager {
         if (!this.enabled) return
         if (!this.ready.has(address)) await level(address, entry)
       }
-      // Too few to fill a lobby: collect what the ready ones can spare, for the next round.
-      if (this.ready.size < minPlayers - 1) {
+      // Too few to fill a lobby: collect what the ready ones can spare, for the next round. Not while people wait for them.
+      if (this.ready.size < minPlayers - 1 && !queueManager.getLobby(GameMode.REGULAR, seatPrice)) {
         for (const address of [...this.ready]) if (this.enabled) await level(address, 0n)
       }
     } catch (err: any) {

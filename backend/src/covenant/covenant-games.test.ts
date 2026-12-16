@@ -205,6 +205,15 @@ describe('covenant games', () => {
     expect(games.state('room')!.stage).toBe('signing')
   })
 
+  it('closes the game at once when a bot cannot pay its entry', async () => {
+    const games = service()
+    const players = await seated(games, 1, 1)
+    vi.spyOn(chain, 'submit').mockRejectedValue(new Error('node unavailable'))
+    await players[0].act(games, chain, games.state('room')!)
+    expect(closed).toEqual([{ kind: 'cancelled', txid: null }])
+    expect(games.holdsFunds('room')).toBe(false)
+  })
+
   it('never shows an unopened number in the public state', async () => {
     const games = service()
     const players = await seated(games, 1, 2)
