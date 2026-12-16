@@ -84,7 +84,7 @@ bots. Bot seats are marked in the lobby, the room and the game. Created rooms ne
 | `BOT_DAILY_LOSS_LIMIT_KAS` | 100 | see Bots |
 | `COVENANT_OPENING_WINDOW_SECONDS` | 90 | how long players have to open their first number before the game is called off |
 | `COVENANT_SHOT_WINDOW_SECONDS` | 20 | after the trigger, how long the shooter has before they are reported gone |
-| `COVENANT_REFUND_DELAY_DAA` | 45000 (75 min) | signing to refund; browsers refuse less than 20 min or more than 4 h |
+| `COVENANT_REFUND_DELAY_DAA` | 36000 (60 min) | signing to refund; browsers refuse less than 20 min or more than 4 h |
 | `KASPA_API_URL` | the network's public API | where the server reads an answered shot |
 | `COVENANT_LOBBY_TIMEOUT_SECONDS` | 900 | how long a room waits for players |
 | `COVENANT_FUNDING_TIMEOUT_SECONDS` | 180 | how long a full room waits for coins and signatures |
