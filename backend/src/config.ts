@@ -66,7 +66,7 @@ export const covenant = {
   kaspaApiUrl: getEnv('KASPA_API_URL', getEnv('NETWORK', Network.TESTNET) === Network.MAINNET ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'),
 }
 
-export const config: Config & { botsEnabled: boolean; covenantEnabled: boolean } = {
+export const config: Config & { botsEnabled: boolean; botDailyLossLimitKas: number; covenantEnabled: boolean } = {
   network: getEnv('NETWORK', Network.TESTNET) as Network,
   rpcUrl: '', // Not used - Resolver auto-discovers nodes
   walletMnemonic: getEnv('WALLET_MNEMONIC'),
@@ -74,6 +74,8 @@ export const config: Config & { botsEnabled: boolean; covenantEnabled: boolean }
   houseCutPercent: getEnvNumber('HOUSE_CUT_PERCENT', 5),
   port: getEnvNumber('PORT', 4201),
   botsEnabled: getEnvBoolean('BOTS_ENABLED', false),
+  // Bots stop taking seats once games with bots have cost the house this much in 24 hours.
+  botDailyLossLimitKas: getEnvNumber('BOT_DAILY_LOSS_LIMIT_KAS', 100),
   covenantEnabled: covenant.enabled,
 }
 

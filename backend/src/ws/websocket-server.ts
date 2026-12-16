@@ -29,12 +29,18 @@ interface Client {
   ws: WebSocket
   walletAddress: string | null
   subscribedRooms: Set<string>
+  inQueue: boolean
+  alive: boolean
 }
+
+/** A phone that loses signal never closes its connection, so silent ones are dropped after one missed answer. */
+const PING_INTERVAL_MS = 15_000
 
 export class WSServer {
   private wss: WebSocketServer
   private clients: Map<WebSocket, Client> = new Map()
   private broadcastInterval: NodeJS.Timeout | null = null
+  private pingInterval: NodeJS.Timeout
 
   constructor(port: number) {
     this.wss = new WebSocketServer({ port, maxPayload: 64 * 1024 })
@@ -43,6 +49,17 @@ export class WSServer {
     this.wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
       this.handleConnection(ws, req)
     })
+
+    this.pingInterval = setInterval(() => {
+      for (const client of this.clients.values()) {
+        if (!client.alive) {
+          client.ws.terminate()
+          continue
+        }
+        client.alive = false
+        client.ws.ping()
+      }
+    }, PING_INTERVAL_MS)
 
     // Broadcast room updates periodically (with error handling)
     this.broadcastInterval = setInterval(() => {
@@ -64,6 +81,7 @@ export class WSServer {
       if (client.walletAddress && playerAddresses.includes(client.walletAddress)) {
         // Subscribe client to the room
         client.subscribedRooms.add(roomId)
+        client.inQueue = false
 
         // Send room:assigned event
         this.send(client.ws, {
@@ -79,6 +97,7 @@ export class WSServer {
    */
   stop(): Promise<void> {
     return new Promise((resolve) => {
+      clearInterval(this.pingInterval)
       // Clear the broadcast interval
       if (this.broadcastInterval) {
         clearInterval(this.broadcastInterval)
@@ -116,6 +135,8 @@ export class WSServer {
       ws,
       walletAddress: null,
       subscribedRooms: new Set(),
+      inQueue: false,
+      alive: true,
     }
 
     this.clients.set(ws, client)
@@ -123,6 +144,8 @@ export class WSServer {
 
     // Broadcast updated connection count to all clients
     this.broadcastConnectionCount()
+
+    ws.on('pong', () => { client.alive = true })
 
     ws.on('message', (data: string) => {
       try {
@@ -176,6 +199,16 @@ export class WSServer {
       }
 
       this.clients.delete(ws)
+
+      // Nobody is matched, or has bots seated for them, after leaving the page. The lobby page joins again by itself.
+      const stillWaiting = [...this.clients.values()].some((c) => c.inQueue && c.walletAddress === client.walletAddress)
+      if (client.inQueue && !stillWaiting) {
+        try {
+          queueManager.leaveQueue(client.walletAddress!)
+        } catch {
+          // already matched
+        }
+      }
 
       // Broadcast updated connection count to all clients
       this.broadcastConnectionCount()
@@ -262,14 +295,24 @@ export class WSServer {
       return
     }
 
-    // Security: Once wallet is set, it cannot be changed for this connection
-    if (client.walletAddress && client.walletAddress !== walletAddress) {
-      this.sendError(ws, 'Wallet address cannot be changed for this connection')
-      return
-    }
+    if (!this.mayUse(ws, client, walletAddress)) return
 
     client.walletAddress = walletAddress
     this.broadcastConnectionCount()
+  }
+
+  private mayUse(ws: WebSocket, client: Client, walletAddress: string): boolean {
+    // Security: Once wallet is set, it cannot be changed for this connection
+    if (client.walletAddress && client.walletAddress !== walletAddress) {
+      this.sendError(ws, 'Wallet address cannot be changed for this connection')
+      return false
+    }
+    // Security: addresses are not proven, so nobody may speak for the house's own wallets
+    if ((global as any).botManager?.isHouse?.(walletAddress)) {
+      this.sendError(ws, 'This address belongs to the house')
+      return false
+    }
+    return true
   }
 
   private handleJoinRoom(ws: WebSocket, payload: JoinRoomPayload): void {
@@ -277,11 +320,7 @@ export class WSServer {
     const client = this.clients.get(ws)
     if (!client) return
 
-    // Security: Once wallet is set, it cannot be changed for this connection
-    if (client.walletAddress && client.walletAddress !== walletAddress) {
-      this.sendError(ws, 'Wallet address cannot be changed for this connection')
-      return
-    }
+    if (!this.mayUse(ws, client, walletAddress)) return
 
     roomManager.joinRoom(roomId, walletAddress)
     client.walletAddress = walletAddress
@@ -305,11 +344,7 @@ export class WSServer {
       return
     }
 
-    // Security: Once wallet is set, it cannot be changed for this connection
-    if (client.walletAddress && client.walletAddress !== walletAddress) {
-      this.sendError(ws, 'Wallet address cannot be changed for this connection')
-      return
-    }
+    if (!this.mayUse(ws, client, walletAddress)) return
 
     client.walletAddress = walletAddress
     client.subscribedRooms.add(roomId)
@@ -348,25 +383,21 @@ export class WSServer {
     const client = this.clients.get(ws)
     if (!client) return
 
-    // Security: Once wallet is set, it cannot be changed for this connection
-    if (client.walletAddress && client.walletAddress !== walletAddress) {
-      this.sendError(ws, 'Wallet address cannot be changed for this connection')
-      return
-    }
+    if (!this.mayUse(ws, client, walletAddress)) return
 
     client.walletAddress = walletAddress
 
-    // Check if bot manager is enabled and user wants bots
-    const botManager = (global as any).botManager
-    const shouldAddBots = !!(wantsBots && botManager?.enabled)
-
-    queueManager.joinQueue(walletAddress, mode, seatPrice, shouldAddBots)
-
-    // If user wants bots and bot manager is enabled, add bots to queue
-    // They'll be matched with this user since both have wantsBots=true
-    if (shouldAddBots && seatPrice) {
-      botManager.addBotsToQueue(mode, seatPrice)
+    // Matched while their connection was down: take them to the room they are already seated in.
+    const room = roomManager.getActiveRoomForUser(walletAddress)
+    if (room) {
+      client.subscribedRooms.add(room.id)
+      this.send(ws, { event: WSEvent.ROOM_ASSIGNED, payload: { roomId: room.id } })
+      return
     }
+
+    const botsEnabled = (global as any).botManager?.enabled
+    queueManager.joinQueue(walletAddress, mode, seatPrice, !!(wantsBots && botsEnabled))
+    client.inQueue = true
 
     // Send confirmation (could include queue position)
     this.send(ws, {
@@ -385,6 +416,7 @@ export class WSServer {
       return
     }
 
+    client.inQueue = false
     queueManager.leaveQueue(client.walletAddress)
 
     this.send(ws, {

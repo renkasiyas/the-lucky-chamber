@@ -1036,6 +1036,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                       address={seat?.walletAddress}
                       status={status}
                       isYou={isYou}
+                      isBot={seat?.isBot}
                       amount={seat?.amount}
                     />
                   )

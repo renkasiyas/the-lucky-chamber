@@ -180,6 +180,17 @@ try {
   logger.error('Migration failed (settlement_block_hash)', { error: error?.message || String(error) })
 }
 
+// Migration: Add is_bot column so players can always see which seats the house played
+try {
+  const seatColumns = db.prepare("PRAGMA table_info(seats)").all() as Array<{ name: string }>
+  if (!seatColumns.some(col => col.name === 'is_bot')) {
+    db.exec(`ALTER TABLE seats ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0;`)
+    logger.info('Migration complete: is_bot column added')
+  }
+} catch (error: any) {
+  logger.error('Migration failed (is_bot)', { error: error?.message || String(error) })
+}
+
 logger.info('SQLite database initialized', { path: DB_PATH })
 
 // Graceful shutdown

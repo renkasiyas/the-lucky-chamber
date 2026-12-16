@@ -77,37 +77,15 @@ async function main() {
     depositMonitor.start()
   }
 
-  // Initialize bot manager (only enabled on testnet with BOTS_ENABLED=true)
   const botManager = new BotManager(config.network, config.botsEnabled)
 
-  // Initialize bot addresses from wallet (must be after wallet init)
-  if (config.botsEnabled) {
-    botManager.initializeBotAddresses()
-
-    // Log bot addresses for funding (first 5 for legacy, expanded pool supports multiple games)
-    const botAddresses = botManager.getBotAddresses()
-    logger.info('Bot addresses (fund these with testnet KAS):', {
-      bot1: botAddresses[0],
-      bot2: botAddresses[1],
-      bot3: botAddresses[2],
-      bot4: botAddresses[3],
-      bot5: botAddresses[4],
-      totalBots: botAddresses.length,
-      note: 'Additional bots (6-20) support multiple simultaneous games'
-    })
-  }
+  // Bot addresses are always known, so seats they played stay marked after bots are turned off.
+  botManager.initializeBotAddresses()
 
   // Wire up queue manager callbacks
-  queueManager.setRoomCreatedCallback((roomId, playerAddresses, addBots) => {
+  queueManager.setRoomCreatedCallback((roomId, playerAddresses) => {
     // Notify connected WebSocket clients about room assignment
     wsServer.handleRoomCreatedFromQueue(roomId, playerAddresses)
-
-    // Only notify bot manager if this room should have bots
-    if (addBots) {
-      botManager.handleRoomCreated(roomId, playerAddresses).catch(err => {
-        logger.error('Bot manager room created handler failed', { error: err?.message || String(err) })
-      })
-    }
 
     // Covenant mode: a queue-matched room has its full roster at creation (players pre-seated, no
     // per-seat joinRoom), so kick off the covenant funding coordinator here too. Idempotent; it waits
@@ -120,12 +98,12 @@ async function main() {
   })
 
   queueManager.setQueueUpdateCallback((queueKey, count) => {
-    wsServer.broadcast(WSEvent.QUEUE_UPDATE, { queueKey, count })
+    wsServer.broadcast(WSEvent.QUEUE_UPDATE, botManager.describeQueue(queueKey, count))
   })
 
   // Wire up room manager callback to notify bot manager when rooms complete
-  roomManager.setRoomCompletedCallback((roomId) => {
-    botManager.handleRoomCompleted(roomId)
+  roomManager.setRoomCompletedCallback(() => {
+    botManager.handleRoomCompleted()
   })
 
   // Wire up turn start callback for bot auto-pull
@@ -135,8 +113,7 @@ async function main() {
     }
   })
 
-  // Start bot manager
-  botManager.start()
+  if (config.botsEnabled) botManager.start()
 
   // Export bot manager for API access
   ;(global as any).botManager = botManager
@@ -151,7 +128,6 @@ async function main() {
   const REFUND_RECOVERY_INTERVAL = 5 * 60 * 1000 // 5 minutes
   const cleanupInterval = setInterval(() => {
     roomManager.checkExpiredRooms()
-    queueManager.clearExpiredEntries()
   }, CLEANUP_INTERVAL)
   const refundRecoveryInterval = setInterval(() => {
     roomManager.recoverFailedRefunds().catch(err => {
@@ -164,6 +140,7 @@ async function main() {
     logger.info('SIGTERM received, shutting down gracefully')
     clearInterval(cleanupInterval)
     clearInterval(refundRecoveryInterval)
+    botManager.stop()
     depositMonitor.stop()
     httpServer.close(() => {
       logger.info('Server closed')
