@@ -132,13 +132,13 @@ class Player {
 
   private async watch() {
     const { record, state } = this
-    if (this.role === 'gone' || this.role === 'absent' || this.role === 'liar' || !record?.terms || !record.potTxid || !state) return
+    if (this.role === 'gone' || this.role === 'absent' || this.role === 'liar' || !record?.terms || !(record.potTxid ?? record.joinId) || !state) return
     const pot = buildPot(record.terms)
     const [coins, daaScore] = await Promise.all([coinsAt(watchedAddresses(pot)), publicDaa()])
     if (deathRound(state.open) !== null) this.decidedSince ??= daaScore
     const seat = record.terms.payoutAddresses.indexOf(this.address)
     const clock = { daaScore, onlineSince: daaScore - Math.floor((Date.now() - this.onlineAt) / 100), decidedSince: this.decidedSince }
-    const move = stepIn({ pot, joinId: record.potTxid, secret: record.secret, seat, open: state.open }, coins, clock)
+    const move = stepIn({ pot, joinId: (record.potTxid ?? record.joinId)!, secret: record.secret, seat, open: state.open }, coins, clock)
     if (!move) return
     const reply = (await (await post('/transactions', restTransaction(move.coin, move.spend))).json()) as any
     log('browser sent', move.spend.entry, reply.transactionId ?? reply.error ?? JSON.stringify(reply))
@@ -212,6 +212,7 @@ class Player {
         const tx = wasm.Transaction.deserializeFromSafeJSON(JSON.stringify(join))
         const seat = state.seats.findIndex((s) => s.address === this.address)
         this.record!.terms = state.terms!
+        this.record!.joinId = state.joinId!
         this.once('covenant:signed', 'sign', { roomId, signatureScript: wasm.createInputSignature(tx, seat, this.key, wasm.SighashType.AllAnyOneCanPay) })
       } else if (this.role === 'absent') return
       else if (action.kind === 'verify-pot') {
@@ -392,7 +393,11 @@ async function main() {
   const failed: string[] = []
   for (const [name, [seats, run]] of Object.entries(scenarios)) {
     if (only.length && !only.includes(name)) continue
-    if (REMOTE && ['restart5', 'refund2'].includes(name)) continue // these stop the server
+    if (REMOTE && ['restart5', 'refund2', 'bots6'].includes(name)) { // these stop the server or fund its bots
+      log('skip', name, '(needs a local server)')
+      if (only.length) failed.push(name)
+      continue
+    }
     log('start', name)
     await sweep()
     nextKey = 0

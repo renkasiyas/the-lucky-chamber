@@ -2,7 +2,7 @@
 // ABOUTME: "Deposit sent" copy may appear only after the wallet returns a real txid
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, act, fireEvent, cleanup } from '@testing-library/react'
 import RoomPage from '../../../../app/room/[id]/page'
 import config from '../../../../lib/config'
 import { addressFromP2sh } from '../../../../../shared/covenant/address'
@@ -329,6 +329,46 @@ describe('Enter Chamber', () => {
       await waitFor(() => expect(down.mock.calls.length).toBeGreaterThan(1), { timeout: 5_000 })
       expect(mockRouter.push).not.toHaveBeenCalled()
     })
+
+    it.each([
+      ['disconnects', { connected: false, address: null }],
+      ['switches account', { address: addressFor('77') }],
+    ])('keeps playing the signed seat when the wallet %s', async (_name, change) => {
+      const playing = await reachPlaying()
+      const pot = buildPot(playing.terms!)
+      mockRouter.push.mockClear()
+      mockUseKasware.mockReturnValue({ ...signer(), ...change })
+      potCoins = [coin(pot.pots[0].address, pot.amount, playing.joinId!, 200)]
+      await push(playing)
+      await act(async () => emit('room:update', { room: joinedRoom() }))
+      await push({ ...playing })
+      await waitFor(() => expect(record().potTxid).toBe(playing.joinId))
+      await push({ ...playing })
+      expect(messages('covenant:open')[0].payload).toEqual({ roomId: ROOM_ID, number: numberOf(record().secret, 0) })
+      expect(mockRouter.push).not.toHaveBeenCalled()
+    })
+
+    it('resumes a signed game after a reload without the wallet, even if only the socket delivers the room', async () => {
+      const playing = await reachPlaying()
+      cleanup()
+      handlers.clear()
+      mockRouter.push.mockClear()
+      mockUseKasware.mockReturnValue({ ...signer(), connected: false, address: null })
+      const pot = buildPot(playing.terms!)
+      vi.mocked(global.fetch).mockImplementation(async (url) =>
+        (String(url).includes('/info/blockdag')
+          ? { ok: true, json: async () => ({ virtualDaaScore: String(DAA) }) }
+          : String(url).includes('/utxos')
+          ? { ok: true, json: async () => [coin(pot.missed[0].address, pot.amount - STEP_FEE, 'd'.repeat(64), -50)] }
+          : { ok: false, json: async () => ({}) }) as Response)
+      await act(async () => { render(<RoomPage params={Promise.resolve({ id: ROOM_ID })} />) })
+      await act(async () => emit('room:update', { room: joinedRoom() }))
+      expect(screen.queryByText('Loading chamber...')).not.toBeInTheDocument()
+      // This browser never saw the pot funded, yet it still answers the false report.
+      expect(record().potTxid).toBeUndefined()
+      await waitFor(() => expect(broadcasts().length).toBeGreaterThan(0), { timeout: 12_000 })
+      expect(mockRouter.push).not.toHaveBeenCalled()
+    }, 15_000)
 
     it('pays the survivors itself when the server never does', async () => {
       const playing = await reachPlaying()
