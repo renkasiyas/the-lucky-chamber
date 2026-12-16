@@ -59,7 +59,7 @@ export const covenant = {
   enabled: getEnvBoolean('COVENANT_ENABLED', false),
   openingWindowSeconds: getEnvNumber('COVENANT_OPENING_WINDOW_SECONDS', 90), // before the first shot; then stakes go back
   shotWindowSeconds: getEnvNumber('COVENANT_SHOT_WINDOW_SECONDS', 20), // after the trigger; then the shooter has lost
-  refundDelayDaa: getEnvNumber('COVENANT_REFUND_DELAY_DAA', 45_000), // 75 min: anyone may refund everyone
+  refundDelayDaa: getEnvNumber('COVENANT_REFUND_DELAY_DAA', 36_000), // 60 min: anyone may refund everyone
   potDepthDaa: getEnvNumber('COVENANT_POT_DEPTH_DAA', 120), // 12 s: players' browsers want 10 s on top of the pot
   lobbyTimeoutSeconds: getEnvNumber('COVENANT_LOBBY_TIMEOUT_SECONDS', 900),
   fundingTimeoutSeconds: getEnvNumber('COVENANT_FUNDING_TIMEOUT_SECONDS', 180),
