@@ -1,6 +1,7 @@
 // ABOUTME: Live TN10 acceptance for covenant pots: starts the built server with a throwaway wallet and plays real
 // ABOUTME: games (payouts, server kill, missed shot, false report, call-off, refund without the server) by the browser's rules.
 // Run from backend/: npm run build && npx tsx ../scripts/covenant-live.ts <work-dir> <funder-env-file> [scenario... | sweep]
+// LIVE_REMOTE=https://host plays against a deployed TN10 site instead of starting a server.
 
 import { spawn, type ChildProcess } from 'child_process'
 import crypto from 'crypto'
@@ -22,7 +23,9 @@ const [workDir, funderEnv, ...only] = process.argv.slice(2)
 const NETWORK = 'testnet-10'
 const PORT = 14201
 const STAKE_KAS = 25
-const API = `http://127.0.0.1:${PORT}/api`
+const REMOTE = process.env.LIVE_REMOTE
+const API = REMOTE ? `${REMOTE}/api` : `http://127.0.0.1:${PORT}/api`
+const WS = REMOTE ? REMOTE.replace(/^http/, 'ws') : `ws://127.0.0.1:${PORT + 1}`
 const KASPA_API = 'https://api-tn10.kaspa.org'
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a)
@@ -79,6 +82,7 @@ async function waitFor<T>(what: string, ms: number, probe: () => Promise<T | nul
 
 let server: ChildProcess
 async function startServer() {
+  if (REMOTE) return
   fs.cpSync('config', 'dist/backend/config', { recursive: true })
   const out = fs.openSync(path.join(workDir, 'server.log'), 'a')
   server = spawn('node', ['dist/backend/src/index.js'], {
@@ -144,7 +148,7 @@ class Player {
   lied = false
 
   connect(roomId: string | null, onOpen: () => void) {
-    this.ws = new WebSocket(`ws://127.0.0.1:${PORT + 1}`)
+    this.ws = new WebSocket(WS)
     this.ws.on('error', () => undefined)
     this.ws.on('open', () => {
       this.sent.clear()
@@ -388,6 +392,7 @@ async function main() {
   const failed: string[] = []
   for (const [name, [seats, run]] of Object.entries(scenarios)) {
     if (only.length && !only.includes(name)) continue
+    if (REMOTE && ['restart5', 'refund2'].includes(name)) continue // these stop the server
     log('start', name)
     await sweep()
     nextKey = 0
@@ -398,7 +403,7 @@ async function main() {
       log(`FAIL ${name}:`, err?.message ?? String(err))
     })
   }
-  server.kill('SIGTERM')
+  server?.kill('SIGTERM')
   await sweep()
   log(failed.length ? `FAILED: ${failed.join(', ')}` : 'ALL PASSED')
   process.exit(failed.length ? 1 : 0)
