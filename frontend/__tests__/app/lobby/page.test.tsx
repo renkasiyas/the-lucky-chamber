@@ -2,7 +2,7 @@
 // ABOUTME: Tests quick match, custom room creation, wallet checks, and queue management
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import LobbyPage from '../../../app/lobby/page'
 
 // Mock Next.js router
@@ -52,9 +52,13 @@ vi.mock('../../../components/ui/Toast', async () => {
 // Mock fetch
 global.fetch = vi.fn()
 
+let botsEnabled = false
+
 describe('LobbyPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    botsEnabled = false
+    localStorage.clear()
 
     // Default: connected wallet
     mockUseKasware.mockReturnValue({
@@ -87,6 +91,8 @@ describe('LobbyPage', () => {
                 minPlayers: 6,
                 maxPlayers: 6,
                 timeoutSeconds: 300,
+                lobbySeconds: 60,
+                botsAfterSeconds: 45,
               },
               customRoom: {
                 enabled: true,
@@ -108,9 +114,7 @@ describe('LobbyPage', () => {
           ok: true,
           json: () =>
             Promise.resolve({
-              enabled: false,
-              canEnable: true,
-              botCount: 0,
+              enabled: botsEnabled,
             }),
         } as Response)
       }
@@ -226,6 +230,49 @@ describe('LobbyPage', () => {
       await waitFor(() => {
         expect(screen.getByText('CREATE ROOM')).toBeInTheDocument()
       })
+    })
+  })
+
+  describe('Bots', () => {
+    const openQuickMatch = async () => {
+      render(<LobbyPage />)
+      await waitFor(() => expect(screen.getByText('QUICK MATCH')).toBeEnabled())
+      fireEvent.click(screen.getByText('QUICK MATCH'))
+    }
+    const lobby = (payload: object) => act(() => {
+      mockWsSubscribe.mock.calls.filter(([event]) => event === 'queue:update').at(-1)![1]({ queueKey: 'REGULAR:10', ...payload })
+    })
+
+    it('shows no bot option while the house runs none', async () => {
+      await openQuickMatch()
+      expect(screen.queryByRole('switch')).toBeNull()
+      fireEvent.click(screen.getByText('FIND MATCH'))
+      expect(screen.getByRole('status')).toHaveTextContent('Waiting for more players')
+    })
+
+    it('counts down to the bots and then to a full room', async () => {
+      botsEnabled = true
+      await openQuickMatch()
+      expect(await screen.findByRole('switch')).toBeChecked()
+      fireEvent.click(screen.getByText('FIND MATCH'))
+      expect(mockWsSend).toHaveBeenCalledWith('join_queue', expect.objectContaining({ wantsBots: true }))
+      lobby({ count: 1, bots: 0, botsInMs: 48000, fullInMs: 60000 })
+      expect(screen.getByRole('status')).toHaveTextContent('Bots start joining in 48s')
+      lobby({ count: 3, bots: 2, botsInMs: 3000, fullInMs: 9000 })
+      expect(screen.getByRole('status')).toHaveTextContent('Room full in 9s')
+      expect(screen.getByText('1 player waiting, 2 bots')).toBeInTheDocument()
+      lobby({ queueKey: 'REGULAR:99', count: 7, bots: 0, botsInMs: null, fullInMs: null })
+      expect(screen.getByText('1 player waiting, 2 bots')).toBeInTheDocument()
+    })
+
+    it('remembers a player who declines bots', async () => {
+      botsEnabled = true
+      await openQuickMatch()
+      fireEvent.click(await screen.findByRole('switch'))
+      expect(screen.getByRole('switch')).not.toBeChecked()
+      expect(localStorage.getItem('lucky-chamber:accept-bots')).toBe('false')
+      fireEvent.click(screen.getByText('FIND MATCH'))
+      expect(mockWsSend).toHaveBeenCalledWith('join_queue', expect.objectContaining({ wantsBots: false }))
     })
   })
 

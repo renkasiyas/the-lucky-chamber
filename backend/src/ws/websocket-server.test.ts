@@ -15,6 +15,7 @@ vi.mock('../game/room-manager.js', () => ({
     leaveRoom: vi.fn(),
     getRoom: vi.fn(),
     getAllRooms: vi.fn().mockReturnValue([]),
+    getActiveRoomForUser: vi.fn(),
     submitClientSeed: vi.fn(),
     pullTrigger: vi.fn(),
   },
@@ -91,10 +92,14 @@ describe('WSServer', () => {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Timeout waiting for message')), timeout)
 
-      ws.once('message', (data) => {
+      const onMessage = (data: WebSocket.RawData) => {
+        const message = JSON.parse(data.toString())
+        if (message.event === WSEvent.CONNECTION_COUNT) return // sent to everyone whenever anyone connects
         clearTimeout(timer)
-        resolve(JSON.parse(data.toString()))
-      })
+        ws.off('message', onMessage)
+        resolve(message)
+      }
+      ws.on('message', onMessage)
     })
   }
 
@@ -482,7 +487,7 @@ describe('WSServer', () => {
         event: WSEvent.JOIN_QUEUE,
         payload: { mode: GameMode.REGULAR, seatPrice: 10, walletAddress: 'kaspatest:wallet1' },
       }))
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await waitForMessage(ws)
 
       // Leave queue - wallet address comes from stored state, not payload
       ws.send(JSON.stringify({
@@ -514,6 +519,50 @@ describe('WSServer', () => {
       expect(queueManager.leaveQueue).not.toHaveBeenCalled()
 
       ws.close()
+    })
+  })
+
+  describe('house addresses', () => {
+    afterEach(() => { delete (global as any).botManager })
+
+    it.each([WSEvent.IDENTIFY, WSEvent.JOIN_ROOM, WSEvent.JOIN_QUEUE, 'subscribe_room'])('nobody can claim one with %s', async (event) => {
+      ;(global as any).botManager = { enabled: true, isHouse: (a: string) => a === 'kaspatest:bot1' }
+      vi.mocked(roomManager.joinRoom).mockClear()
+      vi.mocked(roomManager.getRoom).mockReturnValue(createMockRoom('r'))
+      const { ws } = await connectAndCapture()
+      ws.send(JSON.stringify({ event, payload: { roomId: 'r', mode: GameMode.REGULAR, seatPrice: 10, walletAddress: 'kaspatest:bot1' } }))
+      expect((await waitForMessage(ws)).payload.message).toBe('This address belongs to the house')
+      expect(roomManager.joinRoom).not.toHaveBeenCalled()
+      expect(queueManager.joinQueue).not.toHaveBeenCalled()
+      ws.close()
+    })
+  })
+
+  it('takes someone matched during a connection loss to their room', async () => {
+    vi.mocked(roomManager.getActiveRoomForUser).mockReturnValueOnce(createMockRoom('mine'))
+    const { ws } = await connectAndCapture()
+    ws.send(JSON.stringify({ event: WSEvent.JOIN_QUEUE, payload: { mode: GameMode.REGULAR, seatPrice: 10, walletAddress: 'kaspatest:wallet1' } }))
+    expect(await waitForMessage(ws)).toMatchObject({ event: 'room:assigned', payload: { roomId: 'mine' } })
+    expect(queueManager.joinQueue).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  describe('disconnecting while in the queue', () => {
+    const join = async () => {
+      const { ws } = await connectAndCapture()
+      ws.send(JSON.stringify({ event: WSEvent.JOIN_QUEUE, payload: { mode: GameMode.REGULAR, seatPrice: 10, walletAddress: 'kaspatest:wallet1' } }))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      return ws
+    }
+
+    it('gives up the place once the last connection is gone', async () => {
+      const [first, second] = [await join(), await join()]
+      first.close()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(queueManager.leaveQueue).not.toHaveBeenCalled()
+      second.close()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(queueManager.leaveQueue).toHaveBeenCalledWith('kaspatest:wallet1')
     })
   })
 

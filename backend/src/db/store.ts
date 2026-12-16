@@ -61,9 +61,9 @@ class Store {
     const insertSeat = db.prepare(`
       INSERT INTO seats (
         room_id, seat_index, wallet_address, deposit_address, deposit_tx_id, amount, confirmed,
-        confirmed_at, client_seed, alive, kns_name, avatar_url
+        confirmed_at, client_seed, alive, kns_name, avatar_url, is_bot
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
 
     const transaction = db.transaction(() => {
@@ -100,7 +100,8 @@ class Store {
           seat.clientSeed || null,
           seat.alive ? 1 : 0,
           seat.knsName || null,
-          seat.avatarUrl || null
+          seat.avatarUrl || null,
+          seat.isBot ? 1 : 0
         )
       }
     })
@@ -170,9 +171,9 @@ class Store {
     db.prepare(`
       INSERT INTO seats (
         room_id, seat_index, wallet_address, deposit_address, deposit_tx_id, amount, confirmed,
-        confirmed_at, client_seed, alive, kns_name, avatar_url
+        confirmed_at, client_seed, alive, kns_name, avatar_url, is_bot
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       roomId,
       seat.index,
@@ -185,11 +186,27 @@ class Store {
       seat.clientSeed || null,
       seat.alive ? 1 : 0,
       seat.knsName || null,
-      seat.avatarUrl || null
+      seat.avatarUrl || null,
+      seat.isBot ? 1 : 0
     )
 
     db.prepare('UPDATE rooms SET updated_at = ? WHERE id = ?').run(Date.now(), roomId)
     logger.debug('Seat added to room', { roomId, seatIndex: seat.index })
+  }
+
+  /** What settled games with bots earned (or cost) the house since a time, in KAS: people's stakes minus their payouts. */
+  botGamesResultSince(since: number): number {
+    const row = db.prepare(`
+      WITH games AS (
+        SELECT id FROM rooms WHERE state = 'SETTLED' AND updated_at >= ?
+          AND EXISTS (SELECT 1 FROM seats WHERE room_id = rooms.id AND is_bot = 1)
+      )
+      SELECT
+        (SELECT COALESCE(SUM(s.amount), 0) FROM seats s JOIN games g ON g.id = s.room_id WHERE s.is_bot = 0)
+        - (SELECT COALESCE(SUM(p.amount), 0) FROM payouts p JOIN games g ON g.id = p.room_id
+           JOIN seats s ON s.room_id = p.room_id AND s.wallet_address = p.address WHERE s.is_bot = 0) AS result
+    `).get(since) as { result: number }
+    return row.result
   }
 
   /**
@@ -464,6 +481,7 @@ class Store {
         confirmedAt: seat.confirmed_at || null,
         clientSeed: seat.client_seed || null,
         alive: !!seat.alive,
+        isBot: !!seat.is_bot,
         knsName: seat.kns_name || null,
         avatarUrl: seat.avatar_url || null
       })),

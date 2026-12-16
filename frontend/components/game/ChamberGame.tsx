@@ -978,6 +978,11 @@ export function ChamberGame({ room, myAddress, onPullTrigger, onReadyForTurn, on
                       you
                     </div>
                   )}
+                  {seat?.isBot && !isDead && (
+                    <div className="absolute -bottom-4 left-1/2 -translate-x-1/2 text-[7px] font-mono text-ash uppercase tracking-wider">
+                      bot
+                    </div>
+                  )}
                 </motion.div>
               )
             })}
@@ -1045,7 +1050,7 @@ export function ChamberGame({ room, myAddress, onPullTrigger, onReadyForTurn, on
                     <span className="font-display text-ember">{visualShooterPaymentPosition + 1}</span>
                   </motion.div>
                   <div className="text-left">
-                    <p className="text-chalk/90 font-display text-sm">Seat {visualShooterPaymentPosition + 1}</p>
+                    <p className="text-chalk/90 font-display text-sm">Seat {visualShooterPaymentPosition + 1}{currentShooter.isBot && ' · Bot'}</p>
                     <p className="text-ash/40 text-[10px] font-mono">
                       {currentShooter.walletAddress?.slice(0, 6)}...{currentShooter.walletAddress?.slice(-4)}
                     </p>
