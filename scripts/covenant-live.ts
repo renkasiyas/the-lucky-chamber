@@ -403,7 +403,7 @@ async function main() {
   const failed: string[] = []
   for (const [name, [seats, run]] of Object.entries(scenarios)) {
     if (only.length && !only.includes(name)) continue
-    if (REMOTE && ['restart5', 'refund2', 'bots6'].includes(name)) { // these stop the server or fund its bots
+    if (REMOTE && ['restart5', 'refund2'].includes(name)) { // these stop the server
       log('skip', name, '(needs a local server)')
       if (only.length) failed.push(name)
       continue
@@ -411,7 +411,7 @@ async function main() {
     log('start', name)
     await sweep()
     nextKey = 0
-    if (name === 'bots6') await send(funder, [{ address: addressOf(botKey('bot-bank')), amount: 15_000_000_000n }]) // the server spreads it over five bots
+    if (name === 'bots6' && !REMOTE) await send(funder, [{ address: addressOf(botKey('bot-bank')), amount: 15_000_000_000n }]) // the server spreads it over five bots
     await fund(testKeys.slice(0, seats))
     await run().catch((err) => {
       failed.push(name)
