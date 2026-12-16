@@ -13,6 +13,21 @@ export const config = {
     baseUrl: process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:4201',
   },
 
+  // Deposit mode configuration
+  // When covenant is true, deposits fund an L1 P2SH pot (non-custodial) instead
+  // of the per-seat custodial deposit address. Defaults to false (custodial).
+  deposit: {
+    covenant: process.env.NEXT_PUBLIC_COVENANT_DEPOSITS === 'true',
+  },
+
+  // A public Kaspa API, independent of our server, used to check pot deadlines before signing.
+  kaspaApi: {
+    baseUrl:
+      process.env.NEXT_PUBLIC_KASPA_API_URL ||
+      ((process.env.NEXT_PUBLIC_NETWORK || 'mainnet') === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'),
+  },
+  network: process.env.NEXT_PUBLIC_NETWORK || 'mainnet',
+
   // Wallet polling intervals
   wallet: {
     balanceRefreshInterval: 10000, // 10 seconds

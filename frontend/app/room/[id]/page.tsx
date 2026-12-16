@@ -20,6 +20,10 @@ import { ChamberGame } from '../../../components/game/ChamberGame'
 import { GameFinishedOverlay } from '../../../components/game/GameFinishedOverlay'
 import type { Room, Seat } from '../../../../shared/index'
 import { formatKAS, calculatePayouts } from '../../../lib/format'
+import { transactionIdFrom } from '../../../lib/wallet-result'
+import { acceptOffer, signedAddress, useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
+import type { CovenantState } from '../../../../shared/covenant/protocol'
+import { shooterSeat } from '../../../../shared/covenant/pot'
 import config from '../../../lib/config'
 
 function getSeatStatus(
@@ -40,6 +44,60 @@ function getSeatStatus(
   return 'joined'
 }
 
+const COVENANT_UNSUPPORTED_MESSAGE =
+  'This wallet cannot sign the chamber pot transaction, so it cannot enter covenant rooms yet.'
+
+const COVENANT_PHASE_COPY: Record<SeatPhase, { title: string; body: string }> = {
+  waiting: {
+    title: 'Seat reserved. Waiting for players...',
+    body: 'Nothing has been sent yet. Your wallet will ask for approval when every seat is taken.',
+  },
+  'wallet-coin': {
+    title: 'Step 1 of 2: approve in your wallet',
+    body: 'This sends your entry amount to your own address, so the exact coin is ready for the pot.',
+  },
+  'coin-sent': {
+    title: 'Entry coin ready. Waiting for players...',
+    body: 'Your KAS is still in your wallet. Next you will sign the pot.',
+  },
+  'wallet-sign': {
+    title: 'Step 2 of 2: sign the pot',
+    body: 'Keep this page open. If you are not here when it is your turn to shoot, you lose your stake.',
+  },
+  signed: {
+    title: 'Pot signed. Waiting for confirmation...',
+    body: 'Keep this page open. If you are not here when it is your turn to shoot, you lose your stake.',
+  },
+}
+
+function abortedCopy(state: CovenantState | null): string {
+  if (!config.deposit.covenant) return 'This room was aborted. Refunds have been processed.'
+  if (state?.result?.kind === 'calledOff') return 'Not everyone was here at the start. Every player got their stake back, minus the network fee.'
+  if (state?.result?.kind === 'refund') return 'The game could not finish. Every player got their stake back, minus the network fee.'
+  return 'The room closed before the pot was funded. Your KAS never left your wallet.'
+}
+
+/** Shown from a missed shot until the survivors are paid or the shooter answers on chain. */
+function MissedShot({ state, mySeat }: { state: CovenantState | null; mySeat: number | undefined }) {
+  if (state?.stage !== 'playing' || !state.missed) return null
+  const seat = shooterSeat(state.seats.length, state.missed)
+  const mine = seat === mySeat
+  return (
+    <Card className="border-blood/30 bg-blood-muted" data-testid="covenant-missed-shot">
+      <CardContent>
+        <p className="text-blood-light font-mono text-sm uppercase tracking-wider text-center">
+          {mine ? 'You missed your shot' : `Seat ${seat + 1} missed their shot`}
+        </p>
+        <p className="text-ash text-xs text-center mt-2">
+          {mine
+            ? 'Your shot did not arrive. If you were online, this page is sending it to the network now. Keep it open. If you were away, your stake goes to the survivors.'
+            : 'If they were away, they lose and the survivors are paid in about 2 minutes.'}
+        </p>
+      </CardContent>
+    </Card>
+  )
+}
+
 function getStepFromState(state: string, isInRoom: boolean, isConfirmed: boolean): number {
   if (state === 'SETTLED') return 5
   if (state === 'PLAYING') return 4
@@ -53,7 +111,11 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const resolvedParams = use(params)
   const roomId = resolvedParams.id
   const router = useRouter()
-  const { connected, initializing, address, sendKaspa, signMessage } = useKasware()
+  const { connected, initializing, address: walletAddress, sendKaspa, signMessage, signJoin, canSignPskt } = useKasware()
+  // Once this browser has signed a pot here, the page plays that seat whatever the wallet does.
+  const signedSeat = useRef<string | null>(null)
+  signedSeat.current ??= signedAddress(roomId, walletAddress)
+  const address = signedSeat.current ?? walletAddress
   const [room, setRoom] = useState<Room | null>(null)
   const [loading, setLoading] = useState(true)
   const [joining, setJoining] = useState(false)
@@ -83,41 +145,57 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
 
   const explorerUrl = process.env.NEXT_PUBLIC_EXPLORER_URL || 'https://kaspa.stream'
   const ws = useWebSocket(config.ws.url)
+  const seated = !!address && !!room?.seats.some((s) => s.walletAddress === address)
+  const covenant = useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, signJoin })
 
   // Stable refs for use in websocket handlers (avoids infinite re-subscribe loop)
   const fetchRoomRef = useRef<() => Promise<Room | null>>(null!)
 
+  // Leaving this page can cost a player their stake, so only someone without a signed pot is sent to the lobby.
+  const roomLoaded = useRef(false)
+  const retryRoom = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const unmounted = useRef(false)
+  useEffect(() => {
+    unmounted.current = false
+    return () => {
+      unmounted.current = true
+      clearTimeout(retryRoom.current)
+    }
+  }, [])
+  const showRoom = useCallback((next: Room) => {
+    roomLoaded.current = true
+    setLoading(false)
+    setRoom(next)
+  }, [])
   const fetchRoom = useCallback(async (): Promise<Room | null> => {
-    try {
-      const response = await fetch(`${config.api.baseUrl}/api/rooms/${roomId}`)
-
-      if (!response.ok) {
-        setLoading(false)
-        router.push('/lobby')
-        return null
-      }
-
-      const data = await response.json()
-      setRoom(data.room)
-      setLoading(false)
+    const data = await fetch(`${config.api.baseUrl}/api/rooms/${roomId}`)
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null)
+    if (data) {
+      showRoom(data.room)
       return data.room
-    } catch {
-      setLoading(false)
-      router.push('/lobby')
+    }
+    if (roomLoaded.current || unmounted.current) return null
+    if (signedSeat.current) {
+      clearTimeout(retryRoom.current)
+      retryRoom.current = setTimeout(() => void fetchRoomRef.current(), 2000)
       return null
     }
-  }, [roomId, router])
+    setLoading(false)
+    router.push('/lobby')
+    return null
+  }, [roomId, router, showRoom])
 
   // Keep ref in sync
   fetchRoomRef.current = fetchRoom
 
   useEffect(() => {
-    if (!initializing && !connected) {
+    if (!initializing && !connected && !signedSeat.current) {
       router.push(`/?redirect=${encodeURIComponent('/room/' + roomId)}`)
       return
     }
 
-    if (connected) {
+    if (connected || signedSeat.current) {
       fetchRoom()
     }
   }, [connected, initializing, router, fetchRoom])
@@ -129,9 +207,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     ws.send('subscribe_room', { roomId, walletAddress: address })
 
     const unsubRoomUpdate = ws.subscribe('room:update', (payload: { room: Room }) => {
-      if (payload.room.id === roomId) {
-        setRoom(payload.room)
-      }
+      if (payload.room.id === roomId) showRoom(payload.room)
     })
 
     const unsubGameStart = ws.subscribe('game:start', (payload: { roomId: string }) => {
@@ -204,10 +280,15 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       unsubPlayerForfeit()
       unsubPayoutSent()
     }
-  }, [ws.connected, ws.subscribe, ws.send, roomId, address])
+  }, [ws.connected, ws.subscribe, ws.send, roomId, address, showRoom])
 
   const joinRoom = async () => {
     if (!address || !room) return
+
+    if (config.deposit.covenant && !canSignPskt()) {
+      toast.error(COVENANT_UNSUPPORTED_MESSAGE)
+      return
+    }
 
     if (!ws.connected) {
       toast.warning('Connecting to server, please try again...')
@@ -216,6 +297,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
 
     try {
       setJoining(true)
+      if (config.deposit.covenant) acceptOffer(roomId, address, room)
 
       const joinResult = await new Promise<{ success: boolean; room?: Room; error?: string }>((resolve) => {
         let resolved = false
@@ -264,6 +346,12 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
 
       const mySeat = updatedRoom.seats.find((s) => s.walletAddress === address)
       if (mySeat) {
+        // Covenant mode: the seat is reserved and useCovenantSeat takes over once the room is full.
+        if (config.deposit.covenant) {
+          toast.info('Seat reserved. Your wallet will ask for approval when the chamber is full.')
+          return
+        }
+
         // Sign message FIRST to confirm user intent before sending money
         toast.info('Please sign to confirm your entry...')
         const seedMessage = `${roomId}|${mySeat.index}|${address}`
@@ -541,7 +629,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     }
   }, [room?.state])
 
-  if (initializing || loading) {
+  if ((initializing && !signedSeat.current) || loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-void">
         <div className="text-center">
@@ -631,7 +719,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                 </CardTitle>
                 <RoomStateBadge state={uiRoomState} size="sm" />
               </div>
-              <ProvablyFairButton room={room} explorerBaseUrl={explorerUrl} />
+              <ProvablyFairButton room={room} covenant={covenant.state} explorerBaseUrl={explorerUrl} />
             </div>
           </CardHeader>
           <CardContent className="!p-3 md:!p-6">
@@ -736,7 +824,43 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
           </Card>
         )}
 
-        {isInRoom && !mySeat?.confirmed && !joining && !depositSent && room.state !== 'ABORTED' && (
+        {config.deposit.covenant && isInRoom && !mySeat?.confirmed && !joining && (room.state === 'LOBBY' || room.state === 'FUNDING') && (
+          <Card
+            className={covenant.error ? 'border-blood/30 bg-blood-muted' : 'border-gold/30 bg-gold-muted'}
+            data-testid="covenant-funding-status"
+          >
+            <CardContent>
+              <div className="flex flex-col items-center gap-3" aria-live="polite">
+                {covenant.error ? (
+                  <>
+                    <p className="text-blood-light font-mono text-sm uppercase tracking-wider">Entry not complete</p>
+                    <p className="text-ash text-xs text-center">{covenant.error}</p>
+                    <Button variant="danger" size="md" onClick={covenant.retry}>
+                      Try again
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-3">
+                      <div className="w-4 h-4 border-2 border-gold border-t-transparent rounded-full animate-spin" />
+                      <p className="text-gold font-mono text-sm uppercase tracking-wider">
+                        {COVENANT_PHASE_COPY[covenant.phase].title}
+                      </p>
+                    </div>
+                    <p className="text-ash text-xs text-center">{COVENANT_PHASE_COPY[covenant.phase].body}</p>
+                  </>
+                )}
+                {fundingCountdown !== null && fundingCountdown > 0 && (
+                  <p className="text-ash text-xs">Room expires in {fundingCountdown}s</p>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        <MissedShot state={covenant.state} mySeat={mySeat?.index} />
+
+        {!config.deposit.covenant && isInRoom && !mySeat?.confirmed && !joining && !depositSent && room.state !== 'ABORTED' && (
           <Card className={depositFailed ? "border-blood/30 bg-blood-muted" : "border-gold/30 bg-gold-muted"}>
             <CardContent>
               <div className="flex flex-col items-center gap-4">
@@ -847,7 +971,9 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                         {lockCountdown}
                       </span>
                     </div>
-                    <span className="text-ash text-sm">blocks until RNG anchor</span>
+                    <span className="text-ash text-sm">
+                      {config.deposit.covenant ? 'until the first shot' : 'blocks until RNG anchor'}
+                    </span>
                   </div>
                 )}
               </div>
@@ -962,7 +1088,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                             </div>
                           </div>
                           <span className={`font-display tracking-wider ${round.died ? 'text-blood-light' : 'text-alive-light'}`}>
-                            {round.died ? 'BANG!' : 'click'}
+                            {covenant.state?.missed === round.index + 1 ? 'MISSED SHOT' : round.died ? 'BANG!' : 'click'}
                           </span>
                         </div>
                       )
@@ -1031,7 +1157,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
               </div>
 
               {/* Payout TX */}
-              {room.payoutTxId && room.payoutTxId !== 'payout_failed' && (
+              {room.payoutTxId && transactionIdFrom(room.payoutTxId) && (
                 <div>
                   <span className="text-[10px] font-mono text-ember uppercase tracking-wider">Payout Transaction</span>
                   <div className="mt-2">
@@ -1068,11 +1194,11 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
             </CardHeader>
             <CardContent className="space-y-4">
               <p className="text-ash text-sm">
-                This room was aborted. Refunds have been processed.
+                {abortedCopy(covenant.state)}
               </p>
               {room.refundTxIds && room.refundTxIds.length > 0 && (
                 <div>
-                  <span className="text-[10px] font-mono text-ember uppercase tracking-wider">Refund Transactions</span>
+                  <span className="text-[10px] font-mono text-ember uppercase tracking-wider">{config.deposit.covenant ? 'Closing transaction' : 'Refund Transactions'}</span>
                   <div className="mt-2 space-y-2">
                     {room.refundTxIds.map((txId, i) => (
                       <TxLink

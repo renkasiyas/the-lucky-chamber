@@ -7,6 +7,7 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import type { Room } from '../../../shared/index'
 import { formatKAS, calculatePayouts } from '../../lib/format'
+import { transactionIdFrom } from '../../lib/wallet-result'
 import { useSound } from '../../hooks/useSound'
 import { ProvablyFairModal } from '../ui/ProvablyFairModal'
 
@@ -393,7 +394,7 @@ export function GameFinishedOverlay({
                       </div>
 
                       {/* TX Link */}
-                      {room.payoutTxId && room.payoutTxId !== 'payout_failed' && (
+                      {room.payoutTxId && transactionIdFrom(room.payoutTxId) && (
                         <div className="text-center pt-2">
                           <span className="text-[9px] font-mono text-ember/60 uppercase tracking-wider block mb-1">Transaction</span>
                           <a

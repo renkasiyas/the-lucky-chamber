@@ -27,6 +27,7 @@ ARG NEXT_PUBLIC_WS_URL=ws://localhost:4202
 ARG NEXT_PUBLIC_NETWORK=mainnet
 ARG NEXT_PUBLIC_EXPLORER_URL=https://kaspa.stream
 ARG NEXT_PUBLIC_KASANOVA_DEEPLINK=https://go.kasanova.app/theluckychamber
+ARG NEXT_PUBLIC_COVENANT_DEPOSITS=false
 
 # Copy shared types
 COPY shared/ ./shared/
@@ -44,6 +45,7 @@ ENV NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL
 ENV NEXT_PUBLIC_NETWORK=$NEXT_PUBLIC_NETWORK
 ENV NEXT_PUBLIC_EXPLORER_URL=$NEXT_PUBLIC_EXPLORER_URL
 ENV NEXT_PUBLIC_KASANOVA_DEEPLINK=$NEXT_PUBLIC_KASANOVA_DEEPLINK
+ENV NEXT_PUBLIC_COVENANT_DEPOSITS=$NEXT_PUBLIC_COVENANT_DEPOSITS
 
 # Build the application
 RUN npm run build
@@ -59,10 +61,10 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs
 
-# Copy only necessary files for production
-COPY --from=builder /build/frontend/public ./public
+# Copy only necessary files for production. Standalone output mirrors the repository, so the app is in frontend/.
+COPY --from=builder /build/frontend/public ./frontend/public
 COPY --from=builder --chown=nextjs:nodejs /build/frontend/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /build/frontend/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /build/frontend/.next/static ./frontend/.next/static
 
 USER nextjs
 
@@ -71,4 +73,4 @@ EXPOSE 4200
 ENV PORT=4200
 ENV HOSTNAME="0.0.0.0"
 
-CMD ["node", "server.js"]
+CMD ["node", "frontend/server.js"]

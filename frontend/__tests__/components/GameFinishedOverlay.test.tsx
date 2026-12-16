@@ -62,7 +62,7 @@ describe('GameFinishedOverlay', () => {
     rounds: [
       { index: 0, shooterSeatIndex: 1, targetSeatIndex: 1, died: true, randomness: 'abc123', timestamp: Date.now() },
     ],
-    payoutTxId: 'tx123',
+    payoutTxId: 'ab'.repeat(32),
     ...overrides,
   })
 
@@ -180,10 +180,10 @@ describe('GameFinishedOverlay', () => {
     act(() => { vi.advanceTimersByTime(2100) })
 
     expect(screen.getByText('Transaction')).toBeInTheDocument()
-    const link = screen.getByRole('link', { name: /tx123/i })
+    const link = screen.getByRole('link', { name: /abababababab/i })
     expect(link).toHaveAttribute(
       'href',
-      'https://explorer.kaspa.org/transactions/tx123'
+      `https://explorer.kaspa.org/transactions/${'ab'.repeat(32)}`
     )
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')

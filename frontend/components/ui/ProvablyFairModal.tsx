@@ -9,6 +9,9 @@ import { Room, Round } from '../../../shared'
 import { useSound } from '../../hooks/useSound'
 import { Button } from './Button'
 import { TxLink } from './TxLink'
+import { CovenantFairness } from './CovenantFairness'
+import type { CovenantState } from '../../../shared/covenant/protocol'
+import config from '../../lib/config'
 
 interface VerificationResult {
   commitmentValid: boolean
@@ -24,6 +27,7 @@ interface RoundVerification {
 
 interface ProvablyFairModalProps {
   room: Room
+  covenant?: CovenantState | null
   isOpen: boolean
   onClose: () => void
   explorerBaseUrl?: string
@@ -31,6 +35,7 @@ interface ProvablyFairModalProps {
 
 export function ProvablyFairModal({
   room,
+  covenant = null,
   isOpen,
   onClose,
   explorerBaseUrl = process.env.NEXT_PUBLIC_EXPLORER_URL || 'https://kaspa.stream',
@@ -201,6 +206,10 @@ export function ProvablyFairModal({
 
         {/* Content */}
         <div className="px-6 py-4 overflow-y-auto max-h-[60vh] space-y-6">
+          {config.deposit.covenant ? (
+            <CovenantFairness room={room} state={covenant} explorerBaseUrl={explorerBaseUrl} />
+          ) : (
+          <>
           {/* Explanation */}
           <div className="text-sm text-ash">
             <p>
@@ -494,6 +503,8 @@ export function ProvablyFairModal({
               </ol>
             </div>
           )}
+          </>
+          )}
         </div>
 
         {/* Footer */}
@@ -511,12 +522,14 @@ export function ProvablyFairModal({
 
 interface ProvablyFairButtonProps {
   room: Room
+  covenant?: CovenantState | null
   explorerBaseUrl?: string
   className?: string
 }
 
 export function ProvablyFairButton({
   room,
+  covenant = null,
   explorerBaseUrl,
   className = '',
 }: ProvablyFairButtonProps) {
@@ -549,6 +562,7 @@ export function ProvablyFairButton({
 
       <ProvablyFairModal
         room={room}
+        covenant={covenant}
         isOpen={isOpen}
         onClose={() => setIsOpen(false)}
         explorerBaseUrl={explorerBaseUrl}
