@@ -16,6 +16,11 @@ describe('SeatRow', () => {
     expect(screen.getByText('Waiting for player...')).toBeInTheDocument()
   })
 
+  it('marks a bot seat', () => {
+    render(<SeatRow index={1} address={mockAddress} status="confirmed" isBot />)
+    expect(screen.getByText('Bot')).toBeInTheDocument()
+  })
+
   it('renders joined status with address', () => {
     render(<SeatRow index={1} address={mockAddress} status="joined" />)
 

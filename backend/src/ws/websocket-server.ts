@@ -29,6 +29,7 @@ interface Client {
   ws: WebSocket
   walletAddress: string | null
   subscribedRooms: Set<string>
+  inQueue: boolean
 }
 
 export class WSServer {
@@ -64,6 +65,7 @@ export class WSServer {
       if (client.walletAddress && playerAddresses.includes(client.walletAddress)) {
         // Subscribe client to the room
         client.subscribedRooms.add(roomId)
+        client.inQueue = false
 
         // Send room:assigned event
         this.send(client.ws, {
@@ -116,6 +118,7 @@ export class WSServer {
       ws,
       walletAddress: null,
       subscribedRooms: new Set(),
+      inQueue: false,
     }
 
     this.clients.set(ws, client)
@@ -176,6 +179,16 @@ export class WSServer {
       }
 
       this.clients.delete(ws)
+
+      // Nobody is matched, or has bots seated for them, after leaving the page. The lobby page joins again by itself.
+      const stillWaiting = [...this.clients.values()].some((c) => c.inQueue && c.walletAddress === client.walletAddress)
+      if (client.inQueue && !stillWaiting) {
+        try {
+          queueManager.leaveQueue(client.walletAddress!)
+        } catch {
+          // already matched
+        }
+      }
 
       // Broadcast updated connection count to all clients
       this.broadcastConnectionCount()
@@ -356,17 +369,9 @@ export class WSServer {
 
     client.walletAddress = walletAddress
 
-    // Check if bot manager is enabled and user wants bots
-    const botManager = (global as any).botManager
-    const shouldAddBots = !!(wantsBots && botManager?.enabled)
-
-    queueManager.joinQueue(walletAddress, mode, seatPrice, shouldAddBots)
-
-    // If user wants bots and bot manager is enabled, add bots to queue
-    // They'll be matched with this user since both have wantsBots=true
-    if (shouldAddBots && seatPrice) {
-      botManager.addBotsToQueue(mode, seatPrice)
-    }
+    const botsEnabled = (global as any).botManager?.enabled
+    queueManager.joinQueue(walletAddress, mode, seatPrice, !!(wantsBots && botsEnabled))
+    client.inQueue = true
 
     // Send confirmation (could include queue position)
     this.send(ws, {
@@ -385,6 +390,7 @@ export class WSServer {
       return
     }
 
+    client.inQueue = false
     queueManager.leaveQueue(client.walletAddress)
 
     this.send(ws, {

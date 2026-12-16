@@ -89,39 +89,7 @@ router.get('/config', (_req: Request, res: Response) => {
 
 // Get bot status
 router.get('/bots/status', (_req: Request, res: Response) => {
-  const botManager = (global as any).botManager
-  const isTestnet = config.network === 'testnet-10'
-
-  res.json({
-    enabled: botManager?.enabled || false,
-    canEnable: isTestnet && config.botsEnabled,
-    botCount: botManager?.getBotAddresses?.()?.length || 5,
-  })
-})
-
-// Toggle bots (testnet only)
-router.post('/bots/toggle', (req: Request, res: Response) => {
-  const botManager = (global as any).botManager
-  const isTestnet = config.network === 'testnet-10'
-
-  if (!isTestnet || !config.botsEnabled) {
-    return res.status(403).json({ error: 'Bots can only be toggled on testnet with BOTS_ENABLED=true' })
-  }
-
-  const { enabled } = req.body
-  if (botManager) {
-    if (enabled) {
-      botManager.start()
-    } else {
-      botManager.stop()
-    }
-  }
-
-  res.json({
-    enabled: enabled || false,
-    canEnable: true,
-    botCount: 0,
-  })
+  res.json({ enabled: !!(global as any).botManager?.enabled })
 })
 
 // Get refunds for a room

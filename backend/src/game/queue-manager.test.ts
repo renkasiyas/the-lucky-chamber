@@ -210,42 +210,48 @@ describe('QueueManager', () => {
     })
   })
 
-  describe('clearExpiredEntries', () => {
-    it('should remove entries older than maxWaitMs', () => {
-      // Mock Date.now to control time
-      const originalNow = Date.now
-      let currentTime = 1000000
+  describe('bots', () => {
+    const lobby = () => queueManager.getLobby(GameMode.REGULAR, 10)
+    beforeEach(() => vi.mocked(roomManager.getActiveRoomForUser).mockReturnValue(undefined))
 
-      vi.spyOn(Date, 'now').mockImplementation(() => currentTime)
-
-      queueManager.joinQueue('kaspatest:wallet1', GameMode.REGULAR, 10)
-
-      // Advance time past expiration
-      currentTime += 6 * 60 * 1000 // 6 minutes
-
-      queueManager.clearExpiredEntries(5 * 60 * 1000) // 5 minute timeout
-
-      expect(queueManager.getQueueStatus(GameMode.REGULAR, 10).total).toBe(0)
-
-      vi.spyOn(Date, 'now').mockRestore()
+    it('completes a room for someone who accepts bots', () => {
+      const created = vi.fn()
+      queueManager.setRoomCreatedCallback(created)
+      queueManager.joinQueue('person1', GameMode.REGULAR, 10, true)
+      queueManager.seatBot('bot1', GameMode.REGULAR, 10)
+      expect(created).toHaveBeenCalledWith('auto-room-123', expect.arrayContaining(['person1', 'bot1']), true)
+      expect(lobby()).toBeNull()
     })
 
-    it('should keep entries within maxWaitMs', () => {
-      const originalNow = Date.now
-      let currentTime = 1000000
-
-      vi.spyOn(Date, 'now').mockImplementation(() => currentTime)
-
-      queueManager.joinQueue('kaspatest:wallet1', GameMode.REGULAR, 10)
-
-      // Advance time but not past expiration
-      currentTime += 2 * 60 * 1000 // 2 minutes
-
-      queueManager.clearExpiredEntries(5 * 60 * 1000) // 5 minute timeout
-
+    it('never seats a bot with someone who declined bots', () => {
+      queueManager.joinQueue('person1', GameMode.REGULAR, 10, false)
+      queueManager.seatBot('bot1', GameMode.REGULAR, 10)
+      expect(roomManager.createRoom).not.toHaveBeenCalled()
       expect(queueManager.getQueueStatus(GameMode.REGULAR, 10).total).toBe(1)
+    })
 
-      vi.spyOn(Date, 'now').mockRestore()
+    it('matches people with each other whatever they chose about bots', () => {
+      queueManager.joinQueue('person1', GameMode.REGULAR, 10, false)
+      queueManager.joinQueue('person2', GameMode.REGULAR, 10, true)
+      expect(roomManager.createRoom).toHaveBeenCalledTimes(1)
+      expect(lobby()).toBeNull()
+    })
+
+    it('closes the lobby and sends its bots away when the last person leaves', () => {
+      vi.mocked(roomManager.joinRoom).mockImplementation(() => { throw new Error('not yet') })
+      queueManager.joinQueue('person1', GameMode.REGULAR, 10, true)
+      expect(lobby()).toMatchObject({ people: 1, bots: [] })
+      queueManager.leaveQueue('person1')
+      expect(lobby()).toBeNull()
+      expect(queueManager.getQueueStatus(GameMode.REGULAR, 10).total).toBe(0)
+    })
+
+    it('skips someone who entered another room while waiting', () => {
+      queueManager.joinQueue('person1', GameMode.REGULAR, 10)
+      vi.mocked(roomManager.getActiveRoomForUser).mockImplementation((w) => (w === 'person1' ? ({ id: 'other' } as any) : undefined))
+      queueManager.joinQueue('person2', GameMode.REGULAR, 10)
+      expect(roomManager.createRoom).not.toHaveBeenCalled()
+      expect(queueManager.getQueueStatus(GameMode.REGULAR, 10).total).toBe(1)
     })
   })
 

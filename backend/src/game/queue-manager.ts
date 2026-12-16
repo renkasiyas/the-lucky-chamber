@@ -11,7 +11,8 @@ interface QueueEntry {
   mode: GameMode
   seatPrice: number
   joinedAt: number
-  wantsBots: boolean // Whether this user wants bots to fill their game
+  wantsBots: boolean // Whether this user accepts bots in their game
+  isBot: boolean
 }
 
 // Callback type for when a room is created from the queue
@@ -27,6 +28,8 @@ export class QueueManager {
   private onRoomCreated: RoomCreatedCallback | null = null
   private onQueueUpdate: QueueUpdateCallback | null = null
   private creatingRoom = new Set<string>()
+  /** When the first person who accepts bots started waiting in each queue. */
+  private lobbyOpenedAt = new Map<string, number>()
 
   /**
    * Set callback for when a room is created from queue
@@ -63,14 +66,9 @@ export class QueueManager {
    * Join quick-match queue
    */
   joinQueue(walletAddress: string, mode: GameMode, seatPrice?: number, wantsBots: boolean = false): string {
-    // Check if user is already in an active room (bots are exempt)
-    const botManager = (global as any).botManager
-    const isBot = botManager?.isBot?.(walletAddress) ?? false
-    if (!isBot) {
-      const existingRoom = roomManager.getActiveRoomForUser(walletAddress)
-      if (existingRoom) {
-        throw new Error(`Already in active room: ${existingRoom.id}`)
-      }
+    const existingRoom = roomManager.getActiveRoomForUser(walletAddress)
+    if (existingRoom) {
+      throw new Error(`Already in active room: ${existingRoom.id}`)
     }
 
     // Determine seat price
@@ -100,7 +98,8 @@ export class QueueManager {
       mode,
       seatPrice: price,
       joinedAt: Date.now(),
-      wantsBots: isBot ? true : wantsBots, // Bots always want to be with bots
+      wantsBots,
+      isBot: false,
     }
 
     queue.push(entry)
@@ -108,13 +107,54 @@ export class QueueManager {
 
     logger.info(`User joined queue`, { walletAddress, queueKey, waitingCount: queue.length, wantsBots: entry.wantsBots })
 
-    // Emit queue update
+    this.settleLobby(queueKey)
     this.emitQueueUpdate(queueKey)
 
     // Check if we can create a room
     this.tryCreateRoom(queueKey)
 
     return queueKey
+  }
+
+  /** Seats one of the house's bots in a waiting lobby. */
+  seatBot(walletAddress: string, mode: GameMode, seatPrice: number): void {
+    const queueKey = this.getQueueKey(mode, seatPrice)
+    const queue = this.queues.get(queueKey)
+    if (!queue || !this.lobbyOpenedAt.has(queueKey) || queue.some((e) => e.walletAddress === walletAddress)) return
+    queue.push({ walletAddress, mode, seatPrice, joinedAt: Date.now(), wantsBots: true, isBot: true })
+    logger.info('Bot joined queue', { walletAddress, queueKey, waitingCount: queue.length })
+    this.emitQueueUpdate(queueKey)
+    this.tryCreateRoom(queueKey)
+  }
+
+  /** The lobby bots may fill, or null while nobody who accepts bots is waiting. */
+  getLobby(mode: GameMode, seatPrice: number): { openedAt: number; people: number; bots: string[] } | null {
+    const queueKey = this.getQueueKey(mode, seatPrice)
+    const openedAt = this.lobbyOpenedAt.get(queueKey)
+    if (openedAt === undefined) return null
+    const queue = this.queues.get(queueKey) || []
+    return {
+      openedAt,
+      people: queue.filter((e) => !e.isBot && e.wantsBots).length,
+      bots: queue.filter((e) => e.isBot).map((e) => e.walletAddress),
+    }
+  }
+
+  /** Bots only wait alongside people who accept them. */
+  private settleLobby(queueKey: string): void {
+    const queue = this.queues.get(queueKey) || []
+    const waiting = queue.filter((e) => !e.isBot && e.wantsBots)
+    if (!waiting.length) {
+      this.lobbyOpenedAt.delete(queueKey)
+      this.queues.set(queueKey, queue.filter((e) => !e.isBot))
+    } else if (!this.lobbyOpenedAt.has(queueKey)) {
+      this.lobbyOpenedAt.set(queueKey, Math.min(...waiting.map((e) => e.joinedAt)))
+    }
+  }
+
+  /** Sends everyone the lobby again, after something other than a join or leave changed it. */
+  refresh(mode: GameMode, seatPrice: number): void {
+    this.emitQueueUpdate(this.getQueueKey(mode, seatPrice))
   }
 
   /**
@@ -128,6 +168,7 @@ export class QueueManager {
         queue.splice(index, 1)
         this.queues.set(queueKey, queue)
         logger.info(`User left queue`, { walletAddress, queueKey })
+        this.settleLobby(queueKey)
         // Emit queue update
         this.emitQueueUpdate(queueKey)
         return
@@ -139,16 +180,22 @@ export class QueueManager {
 
   /**
    * Try to create a room if enough players in queue
-   * Matches users by bot preference - users who want bots play together,
-   * users who don't want bots play together
+   * People always play each other when there are enough of them. Bots only complete
+   * rooms for people who accept bots.
    */
   private tryCreateRoom(queueKey: string): void {
     if (this.creatingRoom.has(queueKey)) return  // Already creating
     this.creatingRoom.add(queueKey)
 
     try {
-      const queue = this.queues.get(queueKey)
-      if (!queue) return
+      const waiting = this.queues.get(queueKey)
+      if (!waiting) return
+      // Someone who entered another room while waiting must not leave an empty seat here.
+      const queue = waiting.filter((e) => e.isBot || !roomManager.getActiveRoomForUser(e.walletAddress))
+      if (queue.length !== waiting.length) {
+        this.queues.set(queueKey, queue)
+        this.settleLobby(queueKey)
+      }
 
       const [modeStr, priceStr] = queueKey.split(':')
       const mode = modeStr as GameMode
@@ -158,29 +205,16 @@ export class QueueManager {
       const config = getGameConfig()
       const minPlayers = config.quickMatch?.minPlayers || 2
 
-      // Separate users by bot preference
-      const wantBotsUsers = queue.filter(e => e.wantsBots)
-      const noBotUsers = queue.filter(e => !e.wantsBots)
-
-      // Try to match users who want bots first (they get priority since bots fill instantly)
-      if (wantBotsUsers.length >= minPlayers) {
-        this.createRoomForPlayers(queueKey, queue, wantBotsUsers.slice(0, minPlayers), mode, seatPrice, true)
+      const people = queue.filter(e => !e.isBot)
+      if (people.length >= minPlayers) {
+        this.createRoomForPlayers(queueKey, queue, people.slice(0, minPlayers), mode, seatPrice, false)
         return
       }
 
-      // Then try to match users who don't want bots
-      if (noBotUsers.length >= minPlayers) {
-        this.createRoomForPlayers(queueKey, queue, noBotUsers.slice(0, minPlayers), mode, seatPrice, false)
-        return
+      const withBots = [...people.filter(e => e.wantsBots), ...queue.filter(e => e.isBot)]
+      if (withBots.length >= minPlayers && this.lobbyOpenedAt.has(queueKey)) {
+        this.createRoomForPlayers(queueKey, queue, withBots.slice(0, minPlayers), mode, seatPrice, true)
       }
-
-      // Not enough players with matching preferences yet
-      logger.debug('Not enough players with matching bot preferences', {
-        queueKey,
-        wantBotsCount: wantBotsUsers.length,
-        noBotCount: noBotUsers.length,
-        minPlayers
-      })
     } finally {
       this.creatingRoom.delete(queueKey)
     }
@@ -203,6 +237,8 @@ export class QueueManager {
     const playerAddresses = new Set(players.map(p => p.walletAddress))
     const remainingQueue = queue.filter(e => !playerAddresses.has(e.walletAddress))
     this.queues.set(queueKey, remainingQueue)
+    this.lobbyOpenedAt.delete(queueKey)
+    this.settleLobby(queueKey)
 
     // Shuffle players before adding to room for random seat assignment
     const shuffledPlayers = [...players]
@@ -247,7 +283,7 @@ export class QueueManager {
 
     logger.info(`Auto-created room from queue`, { roomId: room.id, queueKey, playerCount: successfulAddresses.length, addBots })
 
-    // Notify about room creation (bot manager will add bots if addBots is true)
+    // Notify about room creation
     if (this.onRoomCreated && successfulAddresses.length > 0) {
       this.onRoomCreated(room.id, successfulAddresses, addBots)
     }
@@ -275,22 +311,6 @@ export class QueueManager {
     return this.queues
   }
 
-  /**
-   * Clear expired queue entries (users who waited too long)
-   */
-  clearExpiredEntries(maxWaitMs: number = 5 * 60 * 1000): void {
-    const now = Date.now()
-
-    for (const [queueKey, queue] of this.queues.entries()) {
-      const filtered = queue.filter((e) => now - e.joinedAt < maxWaitMs)
-      const removed = queue.length - filtered.length
-
-      if (removed > 0) {
-        logger.info(`Removed expired queue entries`, { queueKey, removedCount: removed })
-        this.queues.set(queueKey, filtered)
-      }
-    }
-  }
 }
 
 export const queueManager = new QueueManager()

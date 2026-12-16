@@ -1,188 +1,144 @@
-// ABOUTME: Tests for bot manager
-// ABOUTME: Covers bot lifecycle and event handling
+// ABOUTME: Tests for the house's bots
+// ABOUTME: Covers when bots fill a lobby, what stops them, and taking their shots
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { BotManager } from './bot-manager.js'
-import { logger } from '../utils/logger.js'
-import { walletManager } from '../crypto/wallet.js'
+import { BotBank } from './bot-bank.js'
 import { roomManager } from '../game/room-manager.js'
+import { queueManager } from '../game/queue-manager.js'
+import { store } from '../db/store.js'
+import { GameMode } from '../../../shared/index.js'
 
-// Mock logger
-vi.mock('../utils/logger.js', () => ({
-  logger: {
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  },
+vi.mock('../utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
+vi.mock('../config.js', () => ({ config: { network: 'testnet-10', covenantEnabled: true, botDailyLossLimitKas: 100 }, covenant: {} }))
+vi.mock('../config/game-config.js', () => ({
+  getGameConfig: () => ({ quickMatch: { seatPrice: 25, minPlayers: 6, lobbySeconds: 60, botsAfterSeconds: 45 } }),
 }))
-
-// Mock walletManager
-vi.mock('../crypto/wallet.js', () => ({
-  walletManager: {
-    deriveRoomAddress: vi.fn().mockReturnValue('kaspatest:mockaddr'),
-  },
-}))
-
-// Mock roomManager
+vi.mock('../crypto/wallet.js', () => ({ walletManager: { deriveRoomAddress: (id: string) => `addr-${id}` } }))
+vi.mock('../covenant/chain.js', () => ({ kaspaChain: {} }))
+vi.mock('../db/store.js', () => ({ store: { getRoomsByState: vi.fn(), botGamesResultSince: vi.fn() } }))
 vi.mock('../game/room-manager.js', () => ({
   roomManager: {
-    getRoom: vi.fn().mockReturnValue(null),
-    readyForTurn: vi.fn().mockReturnValue({ success: true }),
-    pullTrigger: vi.fn().mockReturnValue({ success: true }),
+    createRoom: vi.fn(() => ({ id: 'room' })),
+    joinRoom: vi.fn(),
+    getActiveRoomForUser: vi.fn(),
+    readyForTurn: vi.fn(() => ({ success: true })),
+    pullTrigger: vi.fn(() => ({ success: true })),
+    getRoom: vi.fn(() => ({})),
+    getCurrentShooter: vi.fn(),
   },
 }))
 
 describe('BotManager', () => {
-  let botManager: BotManager
+  let bots: BotManager
+  const seconds = (n: number) => vi.advanceTimersByTimeAsync(n * 1000)
+  const join = (who: string, acceptsBots = true) => queueManager.joinQueue(who, GameMode.REGULAR, 25, acceptsBots)
+  const seated = () => queueManager.getLobby(GameMode.REGULAR, 25)?.bots.length ?? 0
+  const rooms = () => vi.mocked(roomManager.createRoom).mock.calls.length
+  let funded: number
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.useFakeTimers()
     vi.clearAllMocks()
+    vi.mocked(store.getRoomsByState).mockReturnValue([])
+    vi.mocked(store.botGamesResultSince).mockReturnValue(0)
+    funded = 20
+    vi.spyOn(BotBank.prototype, 'prepare').mockImplementation(async (id) => Number(id.slice(3)) <= funded)
+    bots = new BotManager('testnet-10')
+    bots.initializeBotAddresses()
   })
-
   afterEach(() => {
-    if (botManager) {
-      botManager.stop()
+    bots.stop()
+    queueManager.getAllQueues().clear()
+    for (const who of ['a', 'b']) try { queueManager.leaveQueue(who) } catch { /* not waiting */ }
+    ;(queueManager as any).lobbyOpenedAt.clear()
+    vi.useRealTimers()
+  })
+  const start = async () => {
+    bots.start()
+    await seconds(0)
+  }
+
+  it('gives people 45 seconds, then seats a bot every 3 seconds until the lobby is full at 60', async () => {
+    await start()
+    join('a')
+    const at: number[] = []
+    for (let s = 1; s <= 60; s++) {
+      const before = seated()
+      await seconds(1)
+      if (seated() > before || rooms()) at.push(s)
+      if (rooms()) break
     }
+    expect(at).toEqual([48, 51, 54, 57, 60])
+    expect(vi.mocked(roomManager.joinRoom)).toHaveBeenCalledTimes(6)
   })
 
-  describe('constructor', () => {
-    it('should create bot manager with network', () => {
-      botManager = new BotManager('testnet-10')
-      expect(botManager).toBeDefined()
-    })
-
-    it('should create disabled bot manager by default', () => {
-      botManager = new BotManager('testnet-10')
-      // Default constructor creates disabled manager
-      expect(botManager.enabled).toBe(false)
-    })
-
-    it('should create enabled bot manager when specified', () => {
-      botManager = new BotManager('testnet-10', true)
-      botManager.start()
-      expect(logger.info).toHaveBeenCalledWith('Bot manager started', { network: 'testnet-10', botCount: 0 })
-    })
+  it('needs fewer bots when more people are waiting', async () => {
+    await start()
+    join('a')
+    await seconds(30)
+    join('b')
+    await seconds(26)
+    expect(rooms()).toBe(0)
+    await seconds(1)
+    expect(rooms()).toBe(1)
   })
 
-  describe('start', () => {
-    it('should enable and start the bot manager', () => {
-      botManager = new BotManager('testnet-10', false)
-      expect(botManager.enabled).toBe(false)
-      botManager.start()
-      expect(botManager.enabled).toBe(true)
-      expect(logger.info).toHaveBeenCalledWith('Bot manager started', { network: 'testnet-10', botCount: 0 })
-    })
-
-    it('should log started message when enabled', () => {
-      botManager = new BotManager('mainnet', true)
-      botManager.start()
-      expect(logger.info).toHaveBeenCalledWith('Bot manager started', { network: 'mainnet', botCount: 0 })
-    })
+  it('stays away from people who declined bots', async () => {
+    await start()
+    join('a', false)
+    await seconds(300)
+    expect(rooms()).toBe(0)
+    expect(bots.describeQueue('REGULAR:25', 1)).toMatchObject({ bots: 0, botsInMs: null, fullInMs: null })
   })
 
-  describe('stop', () => {
-    it('should log stopped message', () => {
-      botManager = new BotManager('testnet-10', true)
-      botManager.start()
-      vi.clearAllMocks()
-
-      botManager.stop()
-
-      expect(logger.info).toHaveBeenCalledWith('Bot manager stopped')
-    })
-
-    it('should handle multiple stops gracefully', () => {
-      botManager = new BotManager('testnet-10', true)
-      botManager.start()
-
-      expect(() => {
-        botManager.stop()
-        botManager.stop()
-      }).not.toThrow()
-    })
+  it('tells people when bots come', async () => {
+    await start()
+    join('a')
+    expect(bots.describeQueue('REGULAR:25', 1)).toMatchObject({ bots: 0, botsInMs: 48_000, fullInMs: 60_000 })
+    await seconds(48)
+    expect(bots.describeQueue('REGULAR:25', 2)).toMatchObject({ bots: 1, botsInMs: 3_000, fullInMs: 12_000 })
+    expect(bots.describeQueue('REGULAR:999', 1)).toMatchObject({ bots: 0, botsInMs: null })
   })
 
-  describe('handleRoomCreated', () => {
-    it('should do nothing when disabled', async () => {
-      botManager = new BotManager('testnet-10', false)
-      vi.clearAllMocks()
-
-      await botManager.handleRoomCreated('room-123', ['wallet1', 'wallet2'])
-
-      expect(logger.debug).not.toHaveBeenCalled()
-    })
-
-    it('should log when enabled', async () => {
-      botManager = new BotManager('testnet-10', true)
-      // Mock roomManager.getRoom to return a room with no bot addresses
-      vi.mocked(roomManager.getRoom).mockReturnValue({
-        id: 'room-123',
-        seats: [
-          { walletAddress: 'wallet1' },
-          { walletAddress: 'wallet2' },
-        ],
-      } as any)
-      vi.clearAllMocks()
-
-      await botManager.handleRoomCreated('room-123', ['wallet1', 'wallet2'])
-
-      expect(logger.info).toHaveBeenCalledWith('Bot manager: Room created', {
-        roomId: 'room-123',
-        playerCount: 2,
-        botCount: 0,
-        totalActiveBotsNow: 0,
-      })
-    })
+  it('stops at the daily loss limit', async () => {
+    vi.mocked(store.botGamesResultSince).mockReturnValue(-100)
+    await start()
+    join('a')
+    await seconds(120)
+    expect(seated()).toBe(0)
+    expect(bots.describeQueue('REGULAR:25', 1).botsInMs).toBeNull()
   })
 
-  describe('handleRoomCompleted', () => {
-    it('should do nothing when disabled', () => {
-      botManager = new BotManager('testnet-10', false)
-      vi.clearAllMocks()
-
-      botManager.handleRoomCompleted('room-123')
-
-      expect(logger.debug).not.toHaveBeenCalled()
-    })
-
-    it('should log when enabled', () => {
-      botManager = new BotManager('testnet-10', true)
-      vi.clearAllMocks()
-
-      botManager.handleRoomCompleted('room-123')
-
-      expect(logger.debug).toHaveBeenCalledWith('Bot manager: Room completed', {
-        roomId: 'room-123',
-        releasedBots: 0,
-        availableBotsNow: 0, // 0 because initializeBotAddresses not called
-      })
-    })
+  it('does not start filling a lobby it cannot finish', async () => {
+    funded = 4
+    await start()
+    join('a')
+    await seconds(120)
+    expect(seated()).toBe(0)
   })
 
-  describe('handleTurnStart', () => {
-    it('should do nothing when disabled', () => {
-      botManager = new BotManager('testnet-10', false)
-      vi.clearAllMocks()
+  it('does not reuse a bot that is in a game', async () => {
+    vi.mocked(store.getRoomsByState).mockReturnValue([{ seats: [{ walletAddress: 'addr-bot1' }] }] as any)
+    await start()
+    expect(BotBank.prototype.prepare).toHaveBeenCalledTimes(19)
+  })
 
-      botManager.handleTurnStart('room-123', 'kaspatest:wallet1')
+  it('does nothing until it is started', async () => {
+    join('a')
+    await seconds(120)
+    expect(seated()).toBe(0)
+    expect(bots.enabled).toBe(false)
+  })
 
-      expect(logger.debug).not.toHaveBeenCalled()
-    })
-
-    it('should log when enabled and wallet is a bot', () => {
-      botManager = new BotManager('testnet-10', true)
-      // Initialize with a known bot address
-      vi.mocked(walletManager.deriveRoomAddress).mockReturnValue('kaspatest:botaddr1')
-      botManager.initializeBotAddresses()
-      vi.clearAllMocks()
-
-      botManager.handleTurnStart('room-123', 'kaspatest:botaddr1')
-
-      expect(logger.debug).toHaveBeenCalledWith('Bot turn detected', {
-        roomId: 'room-123',
-        walletAddress: 'kaspatest:botaddr1',
-      })
-    })
+  it('shoots when it is a bot\'s turn, and only then', async () => {
+    await start()
+    vi.mocked(roomManager.getCurrentShooter).mockReturnValue({ walletAddress: 'addr-bot1' } as any)
+    bots.handleTurnStart('room', 'person')
+    await seconds(5)
+    expect(roomManager.pullTrigger).not.toHaveBeenCalled()
+    bots.handleTurnStart('room', 'addr-bot1')
+    await seconds(5)
+    expect(roomManager.pullTrigger).toHaveBeenCalledWith('room', 'addr-bot1')
   })
 })

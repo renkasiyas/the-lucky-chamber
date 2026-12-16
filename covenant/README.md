@@ -53,6 +53,21 @@ house's share pays for the extra steps.
 Browsers check three things with a public Kaspa API rather than the game server: the deadline before signing, that
 the pot is funded before opening any number, and where the stakes are during the game.
 
+## Bots
+
+With `BOTS_ENABLED=true`, quick match fills empty seats with bots the house runs and pays for. People get 45 seconds
+to join; then one bot sits down every 3 seconds, so the room is full 60 seconds after the first person arrived. Both
+times are in `backend/config/game-config.json`. Six waiting people always play each other, and a player can decline
+bots. Bot seats are marked in the lobby, the room and the game. Created rooms never get bots.
+
+- The house's money for bots starts in one wallet, the bank, whose address the server logs at startup. The server tops
+  up bots that lost and returns large winnings to the bank. It does not refill the bank: the 5% cut goes to the treasury.
+- Bots stop filling lobbies when games with bots have cost the house `BOT_DAILY_LOSS_LIMIT_KAS` within 24 hours,
+  counting its 5%, or when too few bots have their entry money. Games already running can pass the limit slightly.
+- The house knows its bots' numbers. Together with its power to call a game off, a dishonest server could see early
+  that a person will survive and return every stake instead. The contract does not prevent this; this server never
+  does it, and a call-off is visible on chain.
+
 ## Files
 
 - `src/lib.rs` writes the Silverscript source for 2 to 6 players and turns it into templates with named slots.
@@ -65,6 +80,8 @@ the pot is funded before opening any number, and where the stakes are during the
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `COVENANT_ENABLED` | `true` in compose | one switch for the server and the frontend build; rebuild both when changing it |
+| `BOTS_ENABLED` | `false` in production, `true` on dev | whether bots fill quick-match lobbies |
+| `BOT_DAILY_LOSS_LIMIT_KAS` | 100 | see Bots |
 | `COVENANT_OPENING_WINDOW_SECONDS` | 90 | how long players have to open their first number before the game is called off |
 | `COVENANT_SHOT_WINDOW_SECONDS` | 20 | after the trigger, how long the shooter has before they are reported gone |
 | `COVENANT_REFUND_DELAY_DAA` | 45000 (75 min) | signing to refund; browsers refuse less than 20 min or more than 4 h |

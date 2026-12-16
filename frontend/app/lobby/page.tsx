@@ -13,6 +13,9 @@ import { Card, CardContent } from '../../components/ui/Card'
 import { useToast } from '../../components/ui/Toast'
 import { formatKAS, formatKASPrecise, calculatePayouts } from '../../lib/format'
 import appConfig from '../../lib/config'
+import type { QueueUpdatePayload } from '../../../shared/index'
+
+const BOTS_KEY = 'lucky-chamber:accept-bots'
 
 type LobbyTab = 'quickmatch' | 'custom'
 
@@ -24,6 +27,8 @@ interface GameConfig {
     minPlayers: number
     maxPlayers: number
     timeoutSeconds: number
+    lobbySeconds: number
+    botsAfterSeconds: number
   }
   customRoom: {
     enabled: boolean
@@ -48,9 +53,13 @@ export default function LobbyPage() {
   const [customPlayerCount, setCustomPlayerCount] = useState(6)
   const [customPrice, setCustomPrice] = useState<string>('25')
   const [config, setConfig] = useState<GameConfig | null>(null)
-  const [queueCount, setQueueCount] = useState(0)
+  // Deadlines are kept in this browser's own time, so a wrong clock does not matter.
+  const [queue, setQueue] = useState<{ people: number; bots: number; botsAt: number | null; fullAt: number | null }>({ people: 0, bots: 0, botsAt: null, fullAt: null })
+  const [now, setNow] = useState(() => Date.now())
   const [inQueue, setInQueue] = useState(false)
-  const [botStatus, setBotStatus] = useState<{ enabled: boolean; canEnable: boolean; botCount: number } | null>(null)
+  const [botsEnabled, setBotsEnabled] = useState(false)
+  const [acceptBots, setAcceptBots] = useState(true)
+  const droppedFromQueue = useRef(false)
   const prevOnlineCountRef = useRef<number | null>(null)
   const toast = useToast()
   const { play } = useSound()
@@ -102,15 +111,12 @@ export default function LobbyPage() {
     fetchConfig()
   }, [])
 
-  // Fetch bot status (testnet only)
   useEffect(() => {
+    setAcceptBots(localStorage.getItem(BOTS_KEY) !== 'false')
     const fetchBotStatus = async () => {
       try {
         const response = await fetch(`${appConfig.api.baseUrl}/api/bots/status`)
-        if (response.ok) {
-          const data = await response.json()
-          setBotStatus(data)
-        }
+        if (response.ok) setBotsEnabled((await response.json()).enabled)
       } catch (err) {
         console.error('Failed to fetch bot status:', err)
       }
@@ -118,25 +124,16 @@ export default function LobbyPage() {
     fetchBotStatus()
   }, [])
 
-  const toggleBots = async () => {
-    if (!botStatus?.canEnable) return
-    try {
-      const response = await fetch(`${appConfig.api.baseUrl}/api/bots/toggle`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !botStatus.enabled }),
-      })
-      const data = await response.json()
-      if (response.ok) {
-        setBotStatus(data)
-        toast.info(`Bots ${data.enabled ? 'enabled' : 'disabled'}`)
-      } else {
-        toast.error(data.error || 'Failed to toggle bots')
-      }
-    } catch (err) {
-      toast.error('Failed to toggle bots')
-    }
+  const toggleBots = () => {
+    localStorage.setItem(BOTS_KEY, String(!acceptBots))
+    setAcceptBots(!acceptBots)
   }
+
+  useEffect(() => {
+    if (!inQueue) return
+    const timer = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(timer)
+  }, [inQueue])
 
   useEffect(() => {
     if (!initializing && !connected) {
@@ -165,8 +162,16 @@ export default function LobbyPage() {
   useEffect(() => {
     if (!ws.connected || !address) return
 
-    const unsubQueueUpdate = ws.subscribe('queue:update', (payload: { count: number }) => {
-      setQueueCount(payload.count)
+    const unsubQueueUpdate = ws.subscribe('queue:update', (payload: QueueUpdatePayload) => {
+      if (payload.queueKey !== `REGULAR:${config?.quickMatch.seatPrice}`) return
+      const at = Date.now()
+      setNow(at)
+      setQueue({
+        people: payload.count - payload.bots,
+        bots: payload.bots,
+        botsAt: payload.botsInMs === null ? null : at + payload.botsInMs,
+        fullAt: payload.fullInMs === null ? null : at + payload.fullInMs,
+      })
     })
 
     const unsubRoomAssigned = ws.subscribe('room:assigned', (payload: { roomId: string }) => {
@@ -199,7 +204,18 @@ export default function LobbyPage() {
       unsubQueueLeft()
       unsubError()
     }
-  }, [ws.connected, ws.subscribe, address, router, toast, inQueue])
+  }, [ws.connected, ws.subscribe, address, router, toast, inQueue, config?.quickMatch.seatPrice])
+
+  // The server drops people who disconnect while waiting, so take the place again after a connection loss.
+  useEffect(() => {
+    if (!ws.connected) {
+      droppedFromQueue.current = inQueue
+    } else if (droppedFromQueue.current) {
+      droppedFromQueue.current = false
+      joinQueue()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ws.connected])
 
   const createRoom = async (mode: 'REGULAR' | 'EXTREME', seatPrice: number, playerCount: number) => {
     const minPrice = config?.customRoom.minSeatPrice || 25
@@ -230,6 +246,16 @@ export default function LobbyPage() {
     }
   }
 
+  const joinQueue = () => {
+    if (!config) return
+    ws.send('join_queue', {
+      walletAddress: address,
+      mode: 'REGULAR',
+      seatPrice: config.quickMatch.seatPrice,
+      wantsBots: botsEnabled && acceptBots,
+    })
+  }
+
   const handleQuickMatch = () => {
     if (!ws.connected || !address || !config) {
       toast.error('Not connected')
@@ -237,12 +263,7 @@ export default function LobbyPage() {
     }
 
     setInQueue(true)
-    ws.send('join_queue', {
-      walletAddress: address,
-      mode: 'REGULAR',
-      seatPrice: config.quickMatch.seatPrice,
-      wantsBots: botStatus?.enabled ?? false
-    })
+    joinQueue()
     toast.info('Searching for players...')
   }
 
@@ -291,6 +312,14 @@ export default function LobbyPage() {
 
   const minPrice = config?.customRoom.minSeatPrice || 25
   const maxPrice = config?.customRoom.maxSeatPrice || 10000
+
+  const withBots = botsEnabled && acceptBots
+  const secondsTo = (at: number) => Math.max(0, Math.ceil((at - now) / 1000))
+  const waitingFor = !withBots || queue.fullAt === null || queue.botsAt === null
+    ? 'Waiting for more players'
+    : queue.bots === 0
+      ? `Bots start joining in ${secondsTo(queue.botsAt)}s`
+      : `Room full in ${secondsTo(queue.fullAt)}s`
 
   return (
     <div className="min-h-screen bg-void pt-14 md:pt-20 pb-4 md:pb-8">
@@ -346,11 +375,13 @@ export default function LobbyPage() {
                     <div className="absolute inset-0 w-2 h-2 bg-alive-light rounded-full animate-ping opacity-75" />
                   </div>
                   <span className="text-xs md:text-sm font-mono text-ash">
-                    {queueCount} {queueCount === 1 ? 'player' : 'players'} searching
+                    {queue.people} {queue.people === 1 ? 'player' : 'players'} waiting{withBots && queue.bots > 0 ? `, ${queue.bots} ${queue.bots === 1 ? 'bot' : 'bots'}` : ''}
                   </span>
                 </div>
                 <p className="text-ash text-xs md:text-sm">
-                  Jump into action instantly. Get matched with {config.quickMatch.minPlayers - 1} other players.
+                  {withBots
+                    ? `People get ${config.quickMatch.botsAfterSeconds} seconds to join. Then bots take the empty seats.`
+                    : `The room starts when ${config.quickMatch.minPlayers} players have joined.`}
                 </p>
               </div>
 
@@ -397,7 +428,7 @@ export default function LobbyPage() {
                 <div className="space-y-3">
                   <div className="flex items-center justify-center gap-3 py-4">
                     <div className="w-5 h-5 border-2 border-gold border-t-transparent rounded-full animate-spin" />
-                    <span className="text-gold font-display tracking-wider">SEARCHING...</span>
+                    <span className="text-gold font-display tracking-wider tabular-nums" role="status">{waitingFor}</span>
                   </div>
                   <Button
                     variant="ghost"
@@ -410,12 +441,16 @@ export default function LobbyPage() {
                 </div>
               )}
 
-              {/* Bot Toggle (testnet only) */}
-              {botStatus?.canEnable && (
+              {/* Whether bots may take empty seats in this player's game */}
+              {botsEnabled && (
                 <div className="border-t border-edge pt-4 mt-2">
                   <button
+                    role="switch"
+                    aria-checked={acceptBots}
+                    aria-label="Play with bots"
+                    disabled={inQueue}
                     onClick={() => { play('click'); toggleBots() }}
-                    className="w-full flex items-center justify-between p-3 bg-smoke/30 border border-edge hover:border-edge-light rounded-lg transition-colors group"
+                    className="w-full disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-between p-3 bg-smoke/30 border border-edge hover:border-edge-light rounded-lg transition-colors group"
                   >
                     <div className="flex items-center gap-3">
                       <div className="w-8 h-8 rounded-lg bg-gunmetal flex items-center justify-center">
@@ -424,12 +459,12 @@ export default function LobbyPage() {
                         </svg>
                       </div>
                       <div className="text-left">
-                        <span className="text-xs font-mono text-ember uppercase tracking-wider block">Test Bots</span>
-                        <span className="text-xs text-ash">Bots will auto-fill the game</span>
+                        <span className="text-xs font-mono text-ember uppercase tracking-wider block">Play with bots</span>
+                        <span className="text-xs text-ash">The house runs the bots and bets its own money</span>
                       </div>
                     </div>
-                    <div className={`relative w-11 h-6 rounded-full transition-colors ${botStatus.enabled ? 'bg-alive' : 'bg-gunmetal'}`}>
-                      <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-chalk shadow transition-transform ${botStatus.enabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                    <div className={`relative w-11 h-6 rounded-full transition-colors ${acceptBots ? 'bg-alive' : 'bg-gunmetal'}`}>
+                      <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-chalk shadow transition-transform ${acceptBots ? 'translate-x-5' : 'translate-x-0.5'}`} />
                     </div>
                   </button>
                 </div>

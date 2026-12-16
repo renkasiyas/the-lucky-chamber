@@ -16,6 +16,10 @@ export interface GameConfigType {
     minPlayers: number
     maxPlayers: number
     timeoutSeconds: number
+    /** A lobby that accepts bots is full this long after its first player arrived. */
+    lobbySeconds: number
+    /** Only people can join before this; then bots take the empty seats one at a time. */
+    botsAfterSeconds: number
   }
   customRoom: {
     enabled: boolean
@@ -44,7 +48,7 @@ export function getGameConfig(): GameConfigType {
     logger.warn('Failed to load game config, using defaults')
     return {
       houseCutPercent: 5,
-      quickMatch: { enabled: true, seatPrice: 10, minPlayers: 6, maxPlayers: 6, timeoutSeconds: 60 },
+      quickMatch: { enabled: true, seatPrice: 10, minPlayers: 6, maxPlayers: 6, timeoutSeconds: 60, lobbySeconds: 60, botsAfterSeconds: 45 },
       customRoom: { enabled: true, minSeatPrice: 25, maxSeatPrice: 1000, minPlayers: 2, maxPlayers: 6, timeoutSeconds: 60 },
       modes: {
         REGULAR: { enabled: true, description: 'Classic 6-player Russian Roulette' },

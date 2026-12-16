@@ -10,6 +10,7 @@ interface SeatRowProps {
   address?: string | null
   status: SeatStatus
   isYou?: boolean
+  isBot?: boolean
   amount?: number
   className?: string
 }
@@ -75,6 +76,7 @@ export function SeatRow({
   address,
   status,
   isYou = false,
+  isBot = false,
   amount,
   className = '',
 }: SeatRowProps) {
@@ -122,7 +124,7 @@ export function SeatRow({
           <div className="flex items-center gap-2">
             <span
               className={`
-                font-mono text-sm ${status === 'dead' ? 'line-through' : ''}
+                font-mono text-xs sm:text-sm ${status === 'dead' ? 'line-through' : ''}
                 ${config.text}
               `.trim().replace(/\s+/g, ' ')}
             >
@@ -131,6 +133,11 @@ export function SeatRow({
             {isYou && (
               <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase bg-gold text-void rounded">
                 You
+              </span>
+            )}
+            {isBot && (
+              <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase bg-gunmetal text-chalk border border-edge-light rounded">
+                Bot
               </span>
             )}
           </div>

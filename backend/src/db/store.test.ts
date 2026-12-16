@@ -126,6 +126,33 @@ describe('Store', () => {
     })
   })
 
+  describe('Bot games', () => {
+    const play = (id: string, deadSeat: number, state: RoomState = RoomState.SETTLED) => {
+      const seats = [0, 1, 2].map((index) => ({
+        index, walletAddress: `wallet${index}`, depositAddress: `${id}-${index}`, depositTxId: null, amount: 25, confirmed: true, confirmedAt: 1,
+        clientSeed: null, alive: index !== deadSeat, knsName: null, avatarUrl: null, isBot: index > 0,
+      }))
+      store.createRoom({ ...createTestRoom(id), seats })
+      for (const s of seats) if (s.alive) store.addPayout(id, { roomId: id, userId: s.walletAddress, address: s.walletAddress, amount: 35.6 })
+      store.updateRoom(id, { state })
+    }
+
+    it('remembers which seats were bots', () => {
+      play('r', 0)
+      expect(store.getRoom('r')!.seats.map((s) => s.isBot)).toEqual([false, true, true])
+    })
+
+    it('adds up what the house won and lost', () => {
+      play('won', 0) // the person died: the house gains the stake
+      expect(store.botGamesResultSince(0)).toBeCloseTo(25)
+      play('lost', 1) // the person survived: the house pays the difference
+      expect(store.botGamesResultSince(0)).toBeCloseTo(25 - 10.6)
+      play('refunded', 1, RoomState.ABORTED)
+      expect(store.botGamesResultSince(0)).toBeCloseTo(14.4)
+      expect(store.botGamesResultSince(Date.now() + 1000)).toBe(0)
+    })
+  })
+
   describe('Payout operations', () => {
     it('should add and retrieve payouts', () => {
       const room = createTestRoom()

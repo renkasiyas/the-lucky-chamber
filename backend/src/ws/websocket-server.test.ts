@@ -517,6 +517,25 @@ describe('WSServer', () => {
     })
   })
 
+  describe('disconnecting while in the queue', () => {
+    const join = async () => {
+      const { ws } = await connectAndCapture()
+      ws.send(JSON.stringify({ event: WSEvent.JOIN_QUEUE, payload: { mode: GameMode.REGULAR, seatPrice: 10, walletAddress: 'kaspatest:wallet1' } }))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      return ws
+    }
+
+    it('gives up the place once the last connection is gone', async () => {
+      const [first, second] = [await join(), await join()]
+      first.close()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(queueManager.leaveQueue).not.toHaveBeenCalled()
+      second.close()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(queueManager.leaveQueue).toHaveBeenCalledWith('kaspatest:wallet1')
+    })
+  })
+
   describe('SUBMIT_CLIENT_SEED event', () => {
     beforeEach(() => {
       mockRooms.set('test-room-id', {

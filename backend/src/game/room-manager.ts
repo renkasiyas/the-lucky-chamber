@@ -352,6 +352,7 @@ export class RoomManager {
       alive: true,
       knsName: null,
       avatarUrl: null,
+      isBot,
     }
 
     // Add seat to database

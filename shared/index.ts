@@ -85,6 +85,7 @@ export interface Seat {
   alive: boolean
   knsName: string | null // KNS domain name (e.g. "player.kas")
   avatarUrl: string | null // KNS profile avatar URL
+  isBot?: boolean // Played by the house, with the house's own money
 }
 
 export interface Round {
@@ -160,6 +161,17 @@ export interface JoinQueuePayload {
   seatPrice?: number // Only for REGULAR mode
   walletAddress: string
   wantsBots?: boolean // Whether user wants bots to fill their game
+}
+
+/** The quick-match lobby as everyone waiting sees it. */
+export interface QueueUpdatePayload {
+  queueKey: string
+  /** Everyone waiting, people and bots */
+  count: number
+  bots: number
+  /** Until the first bot sits down and until bots have filled the lobby; null while no bots are coming */
+  botsInMs: number | null
+  fullInMs: number | null
 }
 
 export interface LeaveQueuePayload {
