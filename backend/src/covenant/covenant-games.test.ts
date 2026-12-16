@@ -195,6 +195,16 @@ describe('covenant games', () => {
     expect(await games.settle('room')).toBe(closed[0].txid) // still known after the game is done
   })
 
+  it('spends nothing on bots until every player has shown their entry coin', async () => {
+    const games = service()
+    const players = await seated(games, 2, 2)
+    await players[0].act(games, chain, games.state('room')!)
+    expect(chain.sent).toHaveLength(0)
+    await players[1].act(games, chain, games.state('room')!)
+    expect(chain.sent).toHaveLength(2)
+    expect(games.state('room')!.stage).toBe('signing')
+  })
+
   it('never shows an unopened number in the public state', async () => {
     const games = service()
     const players = await seated(games, 1, 2)

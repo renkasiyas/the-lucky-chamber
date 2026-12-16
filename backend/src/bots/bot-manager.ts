@@ -23,6 +23,7 @@ const BOT_IDS = [
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const LEVEL_INTERVAL_MS = 30_000
+const PAYOUT_WAIT_MS = 10_000
 
 export class BotManager {
   public enabled: boolean
@@ -34,6 +35,7 @@ export class BotManager {
   private lastSeatedAt = 0
   private timers: NodeJS.Timeout[] = []
   private pausedFor: string | null = null
+  private announced: string | null = null
   private botAddresses: string[] = []
 
   constructor(network: string, enabled: boolean = false) {
@@ -59,6 +61,11 @@ export class BotManager {
    */
   isBot(address: string): boolean {
     return this.botAddresses.includes(address)
+  }
+
+  /** The house's own wallets: bots and their bank. */
+  isHouse(address: string): boolean {
+    return this.isBot(address) || address === this.bank?.address
   }
 
   /**
@@ -120,11 +127,21 @@ export class BotManager {
     this.levelling = true
     const { seatPrice, minPlayers } = getGameConfig().quickMatch
     const before = this.ready.size
+    const entry = BigInt(Math.round(seatPrice * 1e8))
+    // Checked right before its coins move: the bot may have sat down while an earlier one was levelled.
+    const level = async (address: string, spare: bigint) => {
+      if (!this.idleBots().includes(address)) return
+      this.ready.delete(address)
+      if (await this.bank!.prepare(this.getBotId(address)!, address, entry, minPlayers, spare)) this.ready.add(address)
+    }
     try {
       for (const address of this.idleBots()) {
         if (!this.enabled) return
-        if (this.ready.has(address)) continue // an idle bot's coins do not change
-        if (await this.bank.prepare(this.getBotId(address)!, address, BigInt(Math.round(seatPrice * 1e8)), minPlayers)) this.ready.add(address)
+        if (!this.ready.has(address)) await level(address, entry)
+      }
+      // Too few to fill a lobby: collect what the ready ones can spare, for the next round.
+      if (this.ready.size < minPlayers - 1) {
+        for (const address of [...this.ready]) if (this.enabled) await level(address, 0n)
       }
     } catch (err: any) {
       logger.warn('Bots could not be levelled', { error: err?.message || String(err) })
@@ -146,10 +163,9 @@ export class BotManager {
     const empty = minPlayers - lobby.people - lobby.bots.length
     if (empty <= 0) return null
 
-    // Checked before the first bot sits down; a lobby that has started filling is finished.
-    const reason = lobby.bots.length ? null
-      : store.botGamesResultSince(Date.now() - DAY_MS) <= -config.botDailyLossLimitKas ? 'daily loss limit reached'
-        : this.ready.size < empty ? 'not enough funded bots' : null
+    // The loss limit only stops new lobbies; one that has started filling is finished.
+    const reason = !lobby.bots.length && store.botGamesResultSince(Date.now() - DAY_MS) <= -config.botDailyLossLimitKas ? 'daily loss limit reached'
+      : this.ready.size < empty ? 'not enough funded bots' : null
     if (reason !== this.pausedFor) {
       this.pausedFor = reason
       if (reason) logger.warn('Bots are not filling lobbies', { reason, ready: this.ready.size, needed: empty, bank: this.bank?.address })
@@ -166,6 +182,10 @@ export class BotManager {
   fillLobby(): void {
     try {
       const plan = this.schedule()
+      if (this.pausedFor !== this.announced) {
+        this.announced = this.pausedFor
+        queueManager.refresh(GameMode.REGULAR, getGameConfig().quickMatch.seatPrice)
+      }
       if (!plan || Date.now() < plan.nextAt) return
       const [address] = this.ready
       if (!address) return
@@ -195,7 +215,7 @@ export class BotManager {
 
   /** A game ended, so its bots are idle again and may need topping up. */
   handleRoomCompleted(): void {
-    void this.levelBots()
+    if (this.enabled) setTimeout(() => void this.levelBots(), PAYOUT_WAIT_MS).unref() // once the winnings have arrived
   }
 
   /**

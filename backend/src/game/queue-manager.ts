@@ -263,7 +263,7 @@ export class QueueManager {
     const failedPlayers: QueueEntry[] = []
     shuffledPlayers.forEach((player) => {
       try {
-        roomManager.joinRoom(room.id, player.walletAddress)
+        roomManager.joinRoom(room.id, player.walletAddress, player.isBot)
       } catch (err) {
         logger.error(`Failed to add player to auto-created room`, { err, walletAddress: player.walletAddress, roomId: room.id })
         failedPlayers.push(player)

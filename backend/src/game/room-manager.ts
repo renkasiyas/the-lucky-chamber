@@ -305,8 +305,9 @@ export class RoomManager {
   /**
    * Add a player to a room
    * @param walletAddress - Player's Kaspa wallet address (for payouts/refunds)
+   * @param isBot - Set only by the queue for seats the house plays. Never inferred from the address, which anyone can send.
    */
-  joinRoom(roomId: string, walletAddress: string): { seat: Seat; depositAddress: string } {
+  joinRoom(roomId: string, walletAddress: string, isBot = false): { seat: Seat; depositAddress: string } {
     const room = store.getRoom(roomId)
     if (!room) {
       throw new Error('Room not found')
@@ -325,14 +326,10 @@ export class RoomManager {
       throw new Error('Wallet already in room')
     }
 
-    // Check if user is already in another active room (bots are exempt)
-    const botManager = (global as any).botManager
-    const isBot = botManager?.isBot?.(walletAddress) ?? false
-    if (!isBot) {
-      const existingRoom = this.getActiveRoomForUser(walletAddress)
-      if (existingRoom && existingRoom.id !== roomId) {
-        throw new Error(`Already in active room: ${existingRoom.id}`)
-      }
+    // Check if user is already in another active room
+    const existingRoom = this.getActiveRoomForUser(walletAddress)
+    if (existingRoom && existingRoom.id !== roomId) {
+      throw new Error(`Already in active room: ${existingRoom.id}`)
     }
 
     const seatIndex = room.seats.length
@@ -569,9 +566,8 @@ export class RoomManager {
 
   // ─────────────────────────────── Covenant (non-custodial) pot ───────────────────────────────
 
-  private botIdOf(walletAddress: string): string | null {
-    const botManager = (global as any).botManager
-    return botManager?.isBot?.(walletAddress) ? botManager.getBotId(walletAddress) : null
+  private botIdOf(seat: Seat): string | null {
+    return seat.isBot ? (global as any).botManager?.getBotId(seat.walletAddress) ?? null : null
   }
 
   /** Starts funding once the roster is full. Idempotent per room. */
@@ -588,7 +584,7 @@ export class RoomManager {
         id: roomId,
         stake: BigInt(Math.round(room.seatPrice * SOMPI_PER_KAS)),
         houseBps: Math.round(room.houseCutPercent * 100),
-        seats: room.seats.map((s) => ({ index: s.index, address: s.walletAddress!, botId: this.botIdOf(s.walletAddress!) })),
+        seats: room.seats.map((s) => ({ index: s.index, address: s.walletAddress!, botId: this.botIdOf(s) })),
       })
     } catch (err: any) {
       logger.error('Covenant game could not start', { roomId, error: err?.message || String(err) })

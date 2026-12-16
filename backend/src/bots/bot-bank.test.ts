@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { BANK_ID, BotBank } from './bot-bank.js'
+import { seatInput } from '../../../shared/covenant/amounts.js'
 import type { Chain, Coin, TxSpec } from '../covenant/chain.js'
 import { addressFromP2sh, scriptFromAddress } from '../../../shared/covenant/address.js'
 
@@ -17,7 +18,7 @@ describe('BotBank', () => {
   let signers: string[]
   let bank: BotBank
   const coin = (kas: number, id = `${kas}`): Coin => ({ transactionId: id, index: 0, amount: BigInt(Math.round(kas * 1e8)), blockDaaScore: 1 })
-  const prepare = () => bank.prepare('bot1', BOT, 25n * KAS, 6)
+  const prepare = (spare = 25n * KAS) => bank.prepare('bot1', BOT, 25n * KAS, 6, spare)
 
   beforeEach(() => {
     coins = { [BOT]: [], [BANK]: [] }
@@ -42,6 +43,20 @@ describe('BotBank', () => {
     coins[BOT] = [coin(28.49)]
     expect(await prepare()).toBe(true)
     expect(sent).toHaveLength(0)
+  })
+
+  it('reuses an entry coin whose game never started, for free', async () => {
+    coins[BOT] = [{ ...coin(0, 'entry'), amount: seatInput(25n * KAS, 6) }, coin(2)]
+    expect(await prepare()).toBe(true)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('collects what a bot can spare when asked', async () => {
+    coins[BOT] = [coin(40)]
+    expect(await prepare()).toBe(true)
+    expect(sent).toHaveLength(0)
+    expect(await prepare(0n)).toBe(true)
+    expect(coins[BANK][0].amount).toBeGreaterThan(12n * KAS)
   })
 
   it('refills a bot that lost, using what it has left', async () => {

@@ -50,7 +50,7 @@ describe('BotManager', () => {
   afterEach(() => {
     bots.stop()
     queueManager.getAllQueues().clear()
-    for (const who of ['a', 'b']) try { queueManager.leaveQueue(who) } catch { /* not waiting */ }
+    for (const who of ['a', 'b', 'c']) try { queueManager.leaveQueue(who) } catch { /* not waiting */ }
     ;(queueManager as any).lobbyOpenedAt.clear()
     vi.useRealTimers()
   })
@@ -122,6 +122,49 @@ describe('BotManager', () => {
     vi.mocked(store.getRoomsByState).mockReturnValue([{ seats: [{ walletAddress: 'addr-bot1' }] }] as any)
     await start()
     expect(BotBank.prototype.prepare).toHaveBeenCalledTimes(19)
+    expect(vi.mocked(BotBank.prototype.prepare).mock.calls.map(([id]) => id)).not.toContain('bot1')
+  })
+
+  it('never touches or reuses a bot that sat down while others were being topped up', async () => {
+    await start()
+    const touchedWhileSeated: string[] = []
+    let slow = false
+    vi.mocked(BotBank.prototype.prepare).mockImplementation(async (_id, address) => {
+      if (queueManager.getLobby(GameMode.REGULAR, 25)?.bots.includes(address)) touchedWhileSeated.push(address)
+      if (slow) await new Promise((r) => setTimeout(r, 4000))
+      return true
+    })
+    slow = true
+    join('a')
+    for (const n of [1, 2, 3, 6, 7, 8]) (bots as any).ready.delete(`addr-bot${n}`)
+    await seconds(44)
+    for (const n of [1, 2, 3]) (bots as any).ready.delete(`addr-bot${n}`)
+    void bots.levelBots()
+    for (let i = 0; i < 15; i++) {
+      await seconds(1)
+      const lobby = queueManager.getLobby(GameMode.REGULAR, 25)?.bots ?? []
+      expect(lobby.filter((b) => (bots as any).ready.has(b))).toEqual([])
+    }
+    expect(touchedWhileSeated).toEqual([])
+  })
+
+  it('tells people when it can no longer finish a lobby', async () => {
+    funded = 3
+    await start()
+    const refresh = vi.spyOn(queueManager, 'refresh')
+    for (const who of ['a', 'b', 'c']) join(who)
+    await seconds(48)
+    expect(seated()).toBe(1)
+    queueManager.leaveQueue('b')
+    queueManager.leaveQueue('c')
+    await seconds(10)
+    expect(seated()).toBe(1)
+    expect(refresh).toHaveBeenCalled()
+    expect(bots.describeQueue('REGULAR:25', 2)).toMatchObject({ bots: 1, fullInMs: null })
+  })
+
+  it('knows every wallet of the house', () => {
+    expect(['addr-bot1', 'addr-bot20', 'addr-bot-bank', 'person'].map((a) => bots.isHouse(a))).toEqual([true, true, true, false])
   })
 
   it('does nothing until it is started', async () => {

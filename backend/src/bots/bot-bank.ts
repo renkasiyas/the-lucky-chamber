@@ -26,11 +26,16 @@ export class BotBank {
     return seatInput(stake, seats) + SPLIT_FEE + SMALLEST_COIN
   }
 
-  /** Makes one idle bot ready to play, moving money to or from the bank if needed. False if the bank cannot cover it. */
-  async prepare(botId: string, address: string, stake: bigint, seats: number): Promise<boolean> {
+  /**
+   * Makes one idle bot ready to play, moving money to or from the bank if needed. False if the bank cannot cover it.
+   * A bot keeps up to `spare` beyond its entry, which saves fees.
+   */
+  async prepare(botId: string, address: string, stake: bigint, seats: number, spare: bigint): Promise<boolean> {
     const needed = BotBank.coinToPlay(stake, seats)
     const own = biggestFirst(await this.chain.coins(address)).slice(0, MAX_INPUTS / 2)
-    if (own.length && own[0].amount >= needed && total(own) < needed + 2n * stake) return true
+    // An entry coin left over from a game that never started is used again as it is.
+    const canPlay = own.some((c) => c.amount >= needed || c.amount === seatInput(stake, seats))
+    if (canPlay && total(own) < needed + spare + SMALLEST_COIN) return true
 
     const spent = own.map((coin) => ({ coin, id: botId, address }))
     const bank = biggestFirst(await this.chain.coins(this.address))

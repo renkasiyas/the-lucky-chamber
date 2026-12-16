@@ -175,7 +175,7 @@ export default function LobbyPage() {
     })
 
     const unsubRoomAssigned = ws.subscribe('room:assigned', (payload: { roomId: string }) => {
-      toast.success('Match found!')
+      toast.success('Your room is ready')
       setInQueue(false)
       router.push(`/room/${payload.roomId}`)
     })
@@ -252,7 +252,7 @@ export default function LobbyPage() {
       walletAddress: address,
       mode: 'REGULAR',
       seatPrice: config.quickMatch.seatPrice,
-      wantsBots: botsEnabled && acceptBots,
+      wantsBots: acceptBots, // the server ignores this while it runs no bots
     })
   }
 
@@ -268,9 +268,8 @@ export default function LobbyPage() {
   }
 
   const handleLeaveQueue = () => {
-    if (!ws.connected || !address) return
-
-    ws.send('leave_queue', { walletAddress: address })
+    droppedFromQueue.current = false
+    if (ws.connected) ws.send('leave_queue', { walletAddress: address })
     setInQueue(false)
     toast.info('Left queue')
   }

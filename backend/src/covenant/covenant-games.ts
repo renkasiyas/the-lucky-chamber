@@ -152,7 +152,6 @@ export class CovenantGames {
     if (game.seats.length < 2 || game.seats.length > ROUNDS) throw new Error('unsupported seat count')
     this.games.set(room.id, game)
     this.changed(game)
-    await Promise.all(game.seats.filter((s) => s.botId).map((s) => this.fundBot(game, s)))
     await this.exclusive(game, () => this.advance(game))
   }
 
@@ -462,7 +461,15 @@ export class CovenantGames {
 
   private async advance(game: CovenantGame): Promise<void> {
     if (game.stage === 'committing') {
-      if (game.seats.some((s) => !s.hashes || !s.coin)) return
+      // The house spends nothing until every player has shown their entry coin.
+      if (game.seats.some((s) => !s.botId && (!s.hashes || !s.coin))) return
+      try {
+        await Promise.all(game.seats.filter((s) => s.botId && !s.coin).map((s) => this.fundBot(game, s)))
+      } catch (err) {
+        // Nobody has paid yet; the room runs out its funding time and closes.
+        logger.error('Bots could not enter', { roomId: game.roomId, error: message(err) })
+      }
+      if (game.finished || game.seats.some((s) => !s.hashes || !s.coin)) return
       game.terms = {
         network: this.settings.network, stake: game.stake, houseBps: game.houseBps,
         settleFee: SETTLE_FEE.toString(), stepFee: STEP_FEE.toString(),

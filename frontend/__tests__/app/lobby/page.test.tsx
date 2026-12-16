@@ -247,7 +247,6 @@ describe('LobbyPage', () => {
       await openQuickMatch()
       expect(screen.queryByRole('switch')).toBeNull()
       fireEvent.click(screen.getByText('FIND MATCH'))
-      expect(mockWsSend).toHaveBeenCalledWith('join_queue', expect.objectContaining({ wantsBots: false }))
       expect(screen.getByRole('status')).toHaveTextContent('Waiting for more players')
     })
 
