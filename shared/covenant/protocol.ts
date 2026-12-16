@@ -97,6 +97,8 @@ export interface PlayerRecord {
   terms?: PotTerms
   /** kept so a lost message is resent instead of asking the wallet again */
   signature?: string
+  /** the transaction that will fund the signed pot; lets this browser watch it even if the server stops right after */
+  joinId?: string
   /** the join transaction, once an independent source showed it holding the stakes in the signed pot */
   potTxid?: string
 }

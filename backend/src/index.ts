@@ -34,6 +34,8 @@ async function main() {
 
   // Initialize Express app
   const app = express()
+  // Requests arrive through a proxy on a private network; without this every player shares one rate limit.
+  app.set('trust proxy', 'loopback, linklocal, uniquelocal')
 
   // CORS configuration - allow all origins in development
   const corsOptions = {

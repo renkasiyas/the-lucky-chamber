@@ -21,7 +21,7 @@ import { GameFinishedOverlay } from '../../../components/game/GameFinishedOverla
 import type { Room, Seat } from '../../../../shared/index'
 import { formatKAS, calculatePayouts } from '../../../lib/format'
 import { transactionIdFrom } from '../../../lib/wallet-result'
-import { acceptOffer, hasSignedPot, useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
+import { acceptOffer, signedAddress, useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
 import type { CovenantState } from '../../../../shared/covenant/protocol'
 import { shooterSeat } from '../../../../shared/covenant/pot'
 import config from '../../../lib/config'
@@ -111,7 +111,11 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const resolvedParams = use(params)
   const roomId = resolvedParams.id
   const router = useRouter()
-  const { connected, initializing, address, sendKaspa, signMessage, signJoin, canSignPskt } = useKasware()
+  const { connected, initializing, address: walletAddress, sendKaspa, signMessage, signJoin, canSignPskt } = useKasware()
+  // Once this browser has signed a pot here, the page plays that seat whatever the wallet does.
+  const signedSeat = useRef<string | null>(null)
+  signedSeat.current ??= signedAddress(roomId, walletAddress)
+  const address = signedSeat.current ?? walletAddress
   const [room, setRoom] = useState<Room | null>(null)
   const [loading, setLoading] = useState(true)
   const [joining, setJoining] = useState(false)
@@ -150,37 +154,48 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   // Leaving this page can cost a player their stake, so only someone without a signed pot is sent to the lobby.
   const roomLoaded = useRef(false)
   const retryRoom = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(retryRoom.current), [])
+  const unmounted = useRef(false)
+  useEffect(() => {
+    unmounted.current = false
+    return () => {
+      unmounted.current = true
+      clearTimeout(retryRoom.current)
+    }
+  }, [])
+  const showRoom = useCallback((next: Room) => {
+    roomLoaded.current = true
+    setLoading(false)
+    setRoom(next)
+  }, [])
   const fetchRoom = useCallback(async (): Promise<Room | null> => {
     const data = await fetch(`${config.api.baseUrl}/api/rooms/${roomId}`)
       .then((response) => (response.ok ? response.json() : null))
       .catch(() => null)
     if (data) {
-      roomLoaded.current = true
-      setLoading(false)
-      setRoom(data.room)
+      showRoom(data.room)
       return data.room
     }
-    if (roomLoaded.current) return null
-    if (config.deposit.covenant && hasSignedPot(roomId)) {
+    if (roomLoaded.current || unmounted.current) return null
+    if (signedSeat.current) {
+      clearTimeout(retryRoom.current)
       retryRoom.current = setTimeout(() => void fetchRoomRef.current(), 2000)
       return null
     }
     setLoading(false)
     router.push('/lobby')
     return null
-  }, [roomId, router])
+  }, [roomId, router, showRoom])
 
   // Keep ref in sync
   fetchRoomRef.current = fetchRoom
 
   useEffect(() => {
-    if (!initializing && !connected) {
+    if (!initializing && !connected && !signedSeat.current) {
       router.push(`/?redirect=${encodeURIComponent('/room/' + roomId)}`)
       return
     }
 
-    if (connected) {
+    if (connected || signedSeat.current) {
       fetchRoom()
     }
   }, [connected, initializing, router, fetchRoom])
@@ -192,9 +207,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     ws.send('subscribe_room', { roomId, walletAddress: address })
 
     const unsubRoomUpdate = ws.subscribe('room:update', (payload: { room: Room }) => {
-      if (payload.room.id === roomId) {
-        setRoom(payload.room)
-      }
+      if (payload.room.id === roomId) showRoom(payload.room)
     })
 
     const unsubGameStart = ws.subscribe('game:start', (payload: { roomId: string }) => {
@@ -267,7 +280,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       unsubPlayerForfeit()
       unsubPayoutSent()
     }
-  }, [ws.connected, ws.subscribe, ws.send, roomId, address])
+  }, [ws.connected, ws.subscribe, ws.send, roomId, address, showRoom])
 
   const joinRoom = async () => {
     if (!address || !room) return
@@ -616,7 +629,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     }
   }, [room?.state])
 
-  if (initializing || loading) {
+  if ((initializing && !signedSeat.current) || loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-void">
         <div className="text-center">

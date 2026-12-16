@@ -51,10 +51,17 @@ function loadRecord(roomId: string, address: string): PlayerRecord | null {
   return raw ? (JSON.parse(raw) as PlayerRecord) : null
 }
 
-/** Has this browser signed a pot for the room? Then the player must not be sent away from it. */
-export function hasSignedPot(roomId: string): boolean {
-  const prefix = `lucky-covenant:${config.network}:${roomId}:`
-  return Object.keys(localStorage).some((key) => key.startsWith(prefix) && JSON.parse(localStorage.getItem(key)!).terms)
+/**
+ * The address this browser signed a pot with in the room, if any. The game no longer needs the wallet after that, so
+ * the player keeps this seat and must not be sent away, even if the wallet locks, disconnects or switches account.
+ */
+export function signedAddress(roomId: string, walletAddress: string | null): string | null {
+  if (typeof window === 'undefined' || !config.deposit.covenant) return null
+  const prefix = storageKey(roomId, '')
+  const signed = Object.keys(localStorage)
+    .filter((key) => key.startsWith(prefix) && JSON.parse(localStorage.getItem(key)!).terms)
+    .map((key) => key.slice(prefix.length))
+  return signed.find((a) => a === walletAddress) ?? signed[0] ?? null
 }
 
 function saveRecord(roomId: string, address: string, record: PlayerRecord): void {
@@ -185,7 +192,7 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         const seat = current.seats.findIndex((s) => s.address === address)
         const join = joinTransaction(buildPot(terms), current.seats.map((s) => s.coin!), current.joinId!)
         const signatureScript = await signJoin(JSON.stringify(join), seat)
-        saveRecord(roomId, address, { ...record, terms, signature: signatureScript })
+        saveRecord(roomId, address, { ...record, terms, signature: signatureScript, joinId: current.joinId! })
         send(COVENANT_SIGNED, 'sign', { signatureScript })
         setPhase('signed')
       } else if (action.kind === 'verify-pot') {
@@ -267,7 +274,8 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
       if (Date.now() - lastTick > AWAY_MS) onlineAt.current = Date.now() // the page was asleep
       lastTick = Date.now()
       const record = loadRecord(roomId, address)
-      if (checking || !record?.terms || !record.potTxid || gone >= GONE_CHECKS) return
+      const joinId = record?.potTxid ?? record?.joinId
+      if (checking || !record?.terms || !joinId || gone >= GONE_CHECKS) return
       checking = true
       lastReached ??= Date.now()
       try {
@@ -276,12 +284,13 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         lastReached = Date.now()
         if (navigator.onLine) onlineAt.current ??= Date.now()
         savePresence(roomId, onlineAt.current)
-        gone = findStakes(pot, record.potTxid, coins) ? 0 : gone + 1
+        // Before the pot is seen funded, finding nothing only means the others are still signing.
+        gone = !record.potTxid || findStakes(pot, joinId, coins) ? 0 : gone + 1
         if (latest.current) seen = keepNumbers(record.terms, seen, latest.current.open)
         if (deathRound(seen) !== null) decidedSince ??= daaScore
         const onlineSince = onlineAt.current === null ? null : daaScore - Math.floor((Date.now() - onlineAt.current) / 100)
         const seat = record.terms.payoutAddresses.indexOf(address)
-        const move = stepIn({ pot, joinId: record.potTxid, secret: record.secret, seat, open: seen }, coins, { daaScore, onlineSince, decidedSince })
+        const move = stepIn({ pot, joinId, secret: record.secret, seat, open: seen }, coins, { daaScore, onlineSince, decidedSince })
         if (move) await broadcast(restTransaction(move.coin, move.spend))
       } catch {
         if (Date.now() - lastReached > UNREACHABLE_MS) {
