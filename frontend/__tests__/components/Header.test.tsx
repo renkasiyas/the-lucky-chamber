@@ -75,7 +75,7 @@ describe('Header', () => {
     vi.spyOn(useKaswareModule, 'useKasware').mockReturnValue(defaultKaswareMock)
     vi.spyOn(useWebSocketModule, 'useWebSocket').mockReturnValue(defaultWebSocketMock)
     vi.spyOn(useKNSModule, 'useKNS').mockReturnValue({ domain: null, loading: false, error: null, refetch: vi.fn() })
-    vi.spyOn(useSoundModule, 'useSound').mockReturnValue({ play: mockPlay, stop: vi.fn(), stopAll: vi.fn(), allLoaded: true, unlocked: true })
+    vi.spyOn(useSoundModule, 'useSound').mockReturnValue({ play: mockPlay, stop: vi.fn(), stopAll: vi.fn(), allLoaded: true, unlocked: true, muted: false, toggleMute: vi.fn() })
     vi.spyOn(ToastModule, 'useToast').mockReturnValue({
       success: mockToastSuccess,
       error: vi.fn(),

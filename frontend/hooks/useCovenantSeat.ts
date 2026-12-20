@@ -11,8 +11,9 @@ import { SECRET_BYTES, buildPot, deathRound, type OpenNumbers } from '../../shar
 import { seatInput } from '../../shared/covenant/amounts'
 import { toHex } from '../../shared/covenant/bytes'
 import config from '../lib/config'
+import { readIndependentDaaScore } from '../lib/kaspa-read'
 
-export type SeatPhase = 'waiting' | 'wallet-coin' | 'coin-sent' | 'wallet-sign' | 'signed'
+export type SeatPhase = 'waiting' | 'wallet-coin' | 'coin-sent' | 'checking-network' | 'wallet-sign' | 'signed'
 
 interface Socket {
   connected: boolean
@@ -129,14 +130,7 @@ async function broadcast(body: ReturnType<typeof restTransaction>): Promise<void
   await fetch(`${config.kaspaApi.baseUrl}/transactions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: timeout() })
 }
 
-async function independentDaaScore(): Promise<number> {
-  const response = await fetch(`${config.kaspaApi.baseUrl}/info/blockdag`, { cache: 'no-store', signal: timeout() }).catch(() => null)
-  const score = response?.ok ? Number((await response.json()).virtualDaaScore) : NaN
-  if (!Number.isSafeInteger(score) || score <= 0) {
-    throw new Error('Could not check the pot deadlines with the Kaspa network. Nothing was signed. Try again.')
-  }
-  return score
-}
+const independentDaaScore = () => readIndependentDaaScore(config.kaspaApi.baseUrl)
 
 const messageOf = (err: unknown) => {
   const e = err as { message?: string; error?: string } | null
@@ -181,7 +175,7 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
           return
         }
         if (halted.current) return
-        setPhase('wallet-sign')
+        setPhase('checking-network')
         const refusal = rejectTerms(current, record, {
           address,
           network: config.network,
@@ -191,6 +185,7 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         const terms = current.terms!
         const seat = current.seats.findIndex((s) => s.address === address)
         const join = joinTransaction(buildPot(terms), current.seats.map((s) => s.coin!), current.joinId!)
+        setPhase('wallet-sign')
         const signatureScript = await signJoin(JSON.stringify(join), seat)
         saveRecord(roomId, address, { ...record, terms, signature: signatureScript, joinId: current.joinId! })
         send(COVENANT_SIGNED, 'sign', { signatureScript })

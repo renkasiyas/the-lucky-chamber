@@ -371,7 +371,7 @@ export default function LobbyPage() {
                 <p className="text-sm text-ash mt-2">{queue.people} {queue.people === 1 ? 'player' : 'players'} waiting{withBots && queue.bots > 0 ? `, ${queue.bots} ${queue.bots === 1 ? 'bot' : 'bots'}` : ''}</p>
               </div>
               <dl className="grid grid-cols-3 gap-3 border-y border-edge py-5">
-                <div><dt className="text-xs text-ash mb-2">Entry</dt><dd className="text-lg font-semibold text-gold tabular-nums">{config.quickMatch.seatPrice} <span className="text-xs font-normal">KAS</span></dd></div>
+                <div><dt className="text-xs text-ash mb-2">Your stake</dt><dd className="text-lg font-semibold text-gold tabular-nums">{config.quickMatch.seatPrice} <span className="text-xs font-normal">KAS</span></dd></div>
                 <div><dt className="text-xs text-ash mb-2">Players</dt><dd className="text-lg font-semibold text-chalk">{config.quickMatch.minPlayers}</dd></div>
                 <div><dt className="text-xs text-ash mb-2">Survivor payout*</dt><dd className="text-lg font-semibold text-chalk tabular-nums">{formatKASPrecise(calculatePayouts(config.quickMatch.seatPrice, config.quickMatch.minPlayers, config.houseCutPercent, config.quickMatch.minPlayers - 1).perSurvivor, 2)} <span className="text-xs font-normal">KAS</span></dd></div>
               </dl>
@@ -392,6 +392,7 @@ export default function LobbyPage() {
                   <Button variant="secondary" size="lg" fullWidth loading={queueLeaving} disabled={!ws.connected} onClick={handleLeaveQueue}>{queueLeaving ? 'Leaving queue…' : 'CANCEL'}</Button>
                 </div>
               )}
+              <p className="text-xs text-ash">The {formatKAS(config.quickMatch.seatPrice * config.quickMatch.minPlayers, 0)} KAS table pot combines every player’s stake. You sign only your own input.</p>
               <p className="text-xs text-ember">*Estimated after the {config.houseCutPercent}% house fee, before network fees. Review the exact amount in your wallet.</p>
             </CardContent>
           </Card>
