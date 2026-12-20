@@ -27,7 +27,7 @@ export function Header() {
   const sectionName = getSectionName(pathname)
   const [liveUsers, setLiveUsers] = useState(0)
   const ws = useWebSocket(config.ws.url)
-  const { play } = useSound()
+  const { play, muted, toggleMute } = useSound()
 
   useEffect(() => {
     if (!ws.connected) return
@@ -98,7 +98,7 @@ export function Header() {
 
             {/* Mobile: Section name */}
             {sectionName && (
-              <span className="sm:hidden font-display text-lg tracking-wide text-chalk">{sectionName}</span>
+              <span className="hidden min-[360px]:inline sm:hidden font-display text-lg tracking-wide text-chalk">{sectionName}</span>
             )}
 
             {liveUsers > 0 && (
@@ -115,8 +115,12 @@ export function Header() {
 
           {/* Wallet Connection */}
           <div className="flex items-center gap-2 sm:gap-3">
+            <Button variant="ghost" size="sm" className="min-w-11" onClick={toggleMute} aria-label={muted ? 'Unmute sounds' : 'Mute sounds'} aria-pressed={!!muted} title={muted ? 'Unmute sounds' : 'Mute sounds'}>
+              <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M11 5 6 9H3v6h3l5 4V5Z" />{muted ? <path d="m16 9 6 6m0-6-6 6" /> : <><path d="M15 8a6 6 0 0 1 0 8" /><path d="M18 5a10 10 0 0 1 0 14" /></>}</svg>
+            </Button>
             {connected && address ? (
               <div className="flex items-center gap-2 sm:gap-3">
+
                 {/* Mobile balance display - compact */}
                 {balance && (
                   <div className="flex sm:hidden items-center gap-1.5 bg-smoke/50 border border-edge rounded-lg px-3 py-1.5">

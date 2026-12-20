@@ -1,269 +1,184 @@
-// ABOUTME: Global sound context for audio management across the app
-// ABOUTME: Handles mobile audio unlock and provides shared sound controls
-
+// ABOUTME: Shared, gesture-unlocked audio mixer. Cues never wait in a stale playback queue.
 'use client'
 
-import { createContext, useContext, useCallback, useEffect, useRef, useState, ReactNode } from 'react'
+import { createContext, useContext, useCallback, useEffect, useRef, useState, useMemo, ReactNode } from 'react'
 
-type SoundName =
-  | 'click'
-  | 'cock'
-  | 'countdown'
-  | 'cylinder-spin'
-  | 'empty-click'
-  | 'eliminated'
-  | 'player-joined'
-  | 'reload'
-  | 'success'
-  | 'win'
-
-const SOUND_PATHS: Record<SoundName, string> = {
-  'click': '/sounds/click.wav',
-  'cock': '/sounds/cock.wav',
-  'countdown': '/sounds/countdown.wav',
-  'cylinder-spin': '/sounds/cylinder-spin.wav',
-  'empty-click': '/sounds/empty-click.wav',
-  'eliminated': '/sounds/eliminated.mp3',
-  'player-joined': '/sounds/player-joined.wav',
-  'reload': '/sounds/reload.wav',
-  'success': '/sounds/success.wav',
-  'win': '/sounds/win.wav',
-}
-
+export type SoundName = 'click' | 'cock' | 'countdown' | 'cylinder-spin' | 'empty-click' | 'eliminated' | 'player-joined' | 'reload' | 'success' | 'win'
+const SOUNDS: SoundName[] = ['click', 'cock', 'countdown', 'cylinder-spin', 'empty-click', 'eliminated', 'player-joined', 'reload', 'success', 'win']
+const MUTE_KEY = 'lucky-chamber:sound-muted'
+type Voice = { source: AudioBufferSourceNode; gain: GainNode }
 interface SoundContextValue {
   play: (name: SoundName, options?: { loop?: boolean; volume?: number }) => void
   stop: (name: SoundName) => void
   stopAll: () => void
   allLoaded: boolean
   unlocked: boolean
+  muted: boolean
+  toggleMute: () => void
 }
-
 const SoundContext = createContext<SoundContextValue | null>(null)
 
 export function SoundProvider({ children }: { children: ReactNode }) {
-  const audioRefs = useRef<Map<SoundName, HTMLAudioElement>>(new Map())
-  const loadedRefs = useRef<Set<SoundName>>(new Set())
-  const pendingPlayRefs = useRef<Map<SoundName, () => void>>(new Map())
-  const listenersRef = useRef<Map<SoundName, { canplay: () => void; error: () => void }>>(new Map())
+  const context = useRef<AudioContext | null>(null)
+  const buffers = useRef(new Map<SoundName, AudioBuffer>())
+  const voices = useRef(new Map<SoundName, Set<Voice>>())
+  const fallback = useRef(new Map<SoundName, HTMLAudioElement>())
+  const ready = useRef(new Set<SoundName>())
+  const mutedRef = useRef(false)
+  const generation = useRef(0)
+  const cueGeneration = useRef(new Map<SoundName, number>())
+  const [muted, setMuted] = useState(false)
   const [allLoaded, setAllLoaded] = useState(false)
   const [unlocked, setUnlocked] = useState(false)
-  const unlockAttempted = useRef(false)
-
-  // Unlock audio on first user interaction (required for mobile browsers)
-  const unlockAudio = useCallback(async () => {
-    if (unlocked) return // Already unlocked successfully
-    if (unlockAttempted.current) return
-    unlockAttempted.current = true
-
-    // Create a short silent audio buffer to unlock the audio context
-    // This avoids playing all game sounds at once
-    try {
-      const AudioContext = window.AudioContext || (window as any).webkitAudioContext
-      if (AudioContext) {
-        const ctx = new AudioContext()
-        // iOS Safari requires resume() to be called from user gesture
-        if (ctx.state === 'suspended') {
-          await ctx.resume()
-        }
-        const buffer = ctx.createBuffer(1, 1, 22050)
-        const source = ctx.createBufferSource()
-        source.buffer = buffer
-        source.connect(ctx.destination)
-        source.start(0)
-        // Don't close context immediately - let it process
-        setTimeout(() => ctx.close().catch(() => {}), 100)
-      }
-
-      // Also try to play each audio element to ensure they're unlocked
-      // This is needed because HTML5 Audio elements have separate unlock requirements
-      const unlockPromises = Array.from(audioRefs.current.values()).map(async (audio) => {
-        try {
-          audio.volume = 0
-          audio.muted = true
-          await audio.play()
-          audio.pause()
-          audio.currentTime = 0
-          audio.volume = 1
-          audio.muted = false
-        } catch {
-          // Silent fail for individual audio elements
-        }
-      })
-      await Promise.all(unlockPromises)
-
-      setUnlocked(true)
-    } catch {
-      // Fallback: touch audio elements without actually playing them
-      audioRefs.current.forEach((audio) => {
-        audio.load()
-      })
-      // Allow retry on next interaction
-      unlockAttempted.current = false
-    }
-  }, [unlocked])
-
-  // Listen for user interaction to unlock audio
-  useEffect(() => {
-    if (unlocked) return // Already unlocked, no need for listeners
-
-    const events = ['touchstart', 'touchend', 'mousedown', 'keydown', 'click']
-
-    const handleInteraction = () => {
-      // Remove listeners immediately to prevent multiple calls
-      events.forEach(event => {
-        document.removeEventListener(event, handleInteraction, true)
-      })
-      // Call unlock (async but we don't need to await)
-      unlockAudio()
-    }
-
-    events.forEach(event => {
-      document.addEventListener(event, handleInteraction, { capture: true, passive: true })
-    })
-
-    return () => {
-      events.forEach(event => {
-        document.removeEventListener(event, handleInteraction, true)
-      })
-    }
-  }, [unlockAudio, unlocked])
-
-  // Preload all sounds
-  useEffect(() => {
-    const sounds = Object.entries(SOUND_PATHS) as [SoundName, string][]
-    let loadCount = 0
-    const totalSounds = sounds.length
-
-    sounds.forEach(([name, path]) => {
-      const audio = new Audio(path)
-      audio.preload = 'auto'
-      // Enable playback on iOS when muted/silent mode
-      ;(audio as any).playsInline = true
-
-      const handleCanPlayThrough = () => {
-        loadedRefs.current.add(name)
-        loadCount++
-        if (loadCount === totalSounds) {
-          setAllLoaded(true)
-        }
-      }
-
-      const handleError = () => {
-        if (process.env.NODE_ENV === 'development') {
-          console.warn(`[SoundContext] Failed to load: ${name} (${path})`)
-        }
-        loadedRefs.current.add(name)
-        loadCount++
-        if (loadCount === totalSounds) {
-          setAllLoaded(true)
-        }
-      }
-
-      listenersRef.current.set(name, { canplay: handleCanPlayThrough, error: handleError })
-      audio.addEventListener('canplaythrough', handleCanPlayThrough, { once: true })
-      audio.addEventListener('error', handleError, { once: true })
-
-      audio.load()
-      audioRefs.current.set(name, audio)
-    })
-
-    return () => {
-      pendingPlayRefs.current.forEach((listener, name) => {
-        const audio = audioRefs.current.get(name)
-        if (audio) {
-          audio.removeEventListener('canplaythrough', listener)
-        }
-      })
-      pendingPlayRefs.current.clear()
-
-      listenersRef.current.forEach(({ canplay, error }, name) => {
-        const audio = audioRefs.current.get(name)
-        if (audio) {
-          audio.removeEventListener('canplaythrough', canplay)
-          audio.removeEventListener('error', error)
-        }
-      })
-      listenersRef.current.clear()
-
-      audioRefs.current.forEach(audio => {
-        audio.pause()
-        audio.src = ''
-        audio.load()
-      })
-      audioRefs.current.clear()
-      loadedRefs.current.clear()
-    }
-  }, [])
-
-  const play = useCallback((name: SoundName, options?: { loop?: boolean; volume?: number }) => {
-    const audio = audioRefs.current.get(name)
-    if (!audio) return
-
-    audio.currentTime = 0
-    audio.loop = options?.loop ?? false
-    audio.volume = options?.volume ?? 1
-
-    if (loadedRefs.current.has(name)) {
-      audio.play().catch((err) => {
-        if (process.env.NODE_ENV === 'development' && err.name !== 'NotAllowedError') {
-          console.warn(`[SoundContext] Failed to play: ${name}`, err.message)
-        }
-      })
-    } else {
-      const existingListener = pendingPlayRefs.current.get(name)
-      if (existingListener) {
-        audio.removeEventListener('canplaythrough', existingListener)
-      }
-
-      const playWhenReady = () => {
-        pendingPlayRefs.current.delete(name)
-        audio.play().catch((err) => {
-          if (process.env.NODE_ENV === 'development' && err.name !== 'NotAllowedError') {
-            console.warn(`[SoundContext] Failed to play: ${name}`, err.message)
-          }
-        })
-      }
-
-      pendingPlayRefs.current.set(name, playWhenReady)
-      audio.addEventListener('canplaythrough', playWhenReady, { once: true })
-    }
-  }, [])
 
   const stop = useCallback((name: SoundName) => {
-    const audio = audioRefs.current.get(name)
-    if (audio) {
-      audio.pause()
-      audio.currentTime = 0
-      audio.loop = false
-    }
+    cueGeneration.current.set(name, (cueGeneration.current.get(name) ?? 0) + 1)
+    const ctx = context.current
+    voices.current.get(name)?.forEach(({ source, gain }) => {
+      try {
+        if (ctx && ctx.state !== 'closed') {
+          gain.gain.cancelScheduledValues(ctx.currentTime)
+          gain.gain.setValueAtTime(gain.gain.value, ctx.currentTime)
+          gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.012)
+          source.stop(ctx.currentTime + 0.015)
+        } else source.stop()
+      } catch { /* already ended */ }
+    })
+    voices.current.delete(name)
+    const audio = fallback.current.get(name)
+    if (audio) { audio.pause(); audio.currentTime = 0; audio.loop = false }
   }, [])
 
   const stopAll = useCallback(() => {
-    audioRefs.current.forEach(audio => {
-      audio.pause()
-      audio.currentTime = 0
-      audio.loop = false
-    })
-  }, [])
+    generation.current++
+    SOUNDS.forEach(stop)
+  }, [stop])
 
-  return (
-    <SoundContext.Provider value={{ play, stop, stopAll, allLoaded, unlocked }}>
-      {children}
-    </SoundContext.Provider>
-  )
-}
+  const toggleMute = useCallback(() => {
+    const next = !mutedRef.current
+    mutedRef.current = next
+    setMuted(next)
+    if (next) stopAll()
+    try { localStorage.setItem(MUTE_KEY, String(next)) } catch { /* private browsing */ }
+  }, [stopAll])
 
-export function useSound() {
-  const context = useContext(SoundContext)
-  if (!context) {
-    // Fallback for components outside provider - return no-op functions
-    return {
-      play: () => {},
-      stop: () => {},
-      stopAll: () => {},
-      allLoaded: false,
-      unlocked: false,
+  useEffect(() => {
+    let disposed = false
+    try { mutedRef.current = localStorage.getItem(MUTE_KEY) === 'true' } catch { /* private browsing */ }
+    setMuted(mutedRef.current)
+    const controller = new AbortController()
+    let ctx: AudioContext | null = null
+    try {
+      const Constructor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (Constructor) ctx = new Constructor()
+    } catch { /* retain HTML audio on older webviews */ }
+    context.current = ctx
+    const completed = new Set<SoundName>()
+    const settled = (name: SoundName) => {
+      if (disposed) return
+      completed.add(name)
+      if (completed.size === SOUNDS.length) setAllLoaded(true)
     }
-  }
-  return context
+    const disposers: Array<() => void> = []
+    for (const name of SOUNDS) {
+      const path = `/sounds/cues/${name}.wav`
+      if (ctx) {
+        const decoder = ctx
+        void fetch(path, { signal: controller.signal })
+          .then(response => { if (!response.ok) throw new Error('Audio unavailable'); return response.arrayBuffer() })
+          .then(bytes => decoder.decodeAudioData(bytes))
+          .then(buffer => { if (!disposed) buffers.current.set(name, buffer) })
+          .catch(() => { /* a missing sound never delays a game */ })
+          .finally(() => settled(name))
+      } else {
+        const audio = new Audio(path)
+        audio.preload = 'auto'
+        ;(audio as HTMLAudioElement & { playsInline: boolean }).playsInline = true
+        const loaded = () => { ready.current.add(name); settled(name) }
+        const failed = () => settled(name)
+        audio.addEventListener('canplaythrough', loaded, { once: true })
+        audio.addEventListener('error', failed, { once: true })
+        fallback.current.set(name, audio)
+        disposers.push(() => { audio.removeEventListener('canplaythrough', loaded); audio.removeEventListener('error', failed) })
+        audio.load()
+      }
+    }
+    let fallbackUnlocked = false
+    const unlock = () => {
+      if (ctx) {
+        if (ctx.state === 'running') return
+        // Resume synchronously from the gesture; keep this same context for every cue.
+        void ctx.resume().then(() => { if (!disposed) setUnlocked(ctx!.state === 'running') }).catch(() => {})
+      } else {
+        if (fallbackUnlocked) return
+        fallbackUnlocked = true
+        fallback.current.forEach(audio => {
+          audio.muted = true
+          void audio.play().then(() => { audio.pause(); audio.currentTime = 0; audio.muted = false }).catch(() => { audio.muted = false })
+        })
+        setUnlocked(true)
+      }
+    }
+    const visibility = () => {
+      if (document.hidden) stopAll()
+      else if (ctx?.state === 'suspended') void ctx.resume().catch(() => {})
+    }
+    const stateChanged = () => { if (!disposed) setUnlocked(ctx?.state === 'running') }
+    const events = ['pointerdown', 'touchstart', 'touchend', 'mousedown', 'keydown', 'click']
+    events.forEach(event => document.addEventListener(event, unlock, { capture: true, passive: true }))
+    document.addEventListener('visibilitychange', visibility)
+    ctx?.addEventListener('statechange', stateChanged)
+    return () => {
+      disposed = true
+      controller.abort()
+      events.forEach(event => document.removeEventListener(event, unlock, true))
+      document.removeEventListener('visibilitychange', visibility)
+      ctx?.removeEventListener('statechange', stateChanged)
+      stopAll()
+      disposers.forEach(dispose => dispose())
+      fallback.current.forEach(audio => { audio.src = ''; audio.load() })
+      fallback.current.clear(); ready.current.clear(); buffers.current.clear()
+      context.current = null
+      if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {})
+    }
+  }, [stopAll])
+
+  const play = useCallback((name: SoundName, options?: { loop?: boolean; volume?: number }) => {
+    if (mutedRef.current || document.hidden) return
+    stop(name)
+    const cue = cueGeneration.current.get(name)
+    const volume = Math.max(0, Math.min(1, options?.volume ?? 1))
+    const ctx = context.current
+    if (ctx) {
+      const buffer = buffers.current.get(name)
+      if (!buffer) return // Never play a cue later just because its download finished.
+      const current = generation.current
+      const requestedAt = performance.now()
+      const start = () => {
+        if (context.current !== ctx || ctx.state !== 'running' || mutedRef.current || document.hidden || generation.current !== current || cueGeneration.current.get(name) !== cue || performance.now() - requestedAt > 150) return
+        const source = ctx.createBufferSource()
+        const gain = ctx.createGain()
+        source.buffer = buffer; source.loop = options?.loop ?? false
+        gain.gain.setValueAtTime(volume, ctx.currentTime)
+        source.connect(gain); gain.connect(ctx.destination)
+        const voice = { source, gain }
+        const group = new Set([voice]); voices.current.set(name, group)
+        source.onended = () => { group.delete(voice); source.disconnect(); gain.disconnect() }
+        source.start(ctx.currentTime)
+      }
+      if (ctx.state === 'running') start()
+      else void ctx.resume().then(start).catch(() => {})
+      return
+    }
+    const audio = fallback.current.get(name)
+    if (!audio || !ready.current.has(name)) return
+    audio.currentTime = 0; audio.loop = options?.loop ?? false; audio.volume = volume
+    void audio.play().catch(() => {})
+  }, [stop])
+
+  const value = useMemo(() => ({ play, stop, stopAll, allLoaded, unlocked, muted, toggleMute }), [play, stop, stopAll, allLoaded, unlocked, muted, toggleMute])
+  return <SoundContext.Provider value={value}>{children}</SoundContext.Provider>
 }
+
+const silent: SoundContextValue = { play: () => {}, stop: () => {}, stopAll: () => {}, allLoaded: false, unlocked: false, muted: false, toggleMute: () => {} }
+export function useSound(): SoundContextValue { return useContext(SoundContext) ?? silent }
