@@ -79,7 +79,8 @@ export function Header() {
           <div className="flex items-center gap-4">
             <button
               onClick={() => { play('click'); router.push('/lobby') }}
-              className="flex items-center gap-2 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold rounded-lg"
+              aria-label="Game lobby"
+              className="min-w-11 flex items-center gap-2 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold rounded-lg"
             >
               {/* Chamber icon */}
               <div className="relative w-8 h-8">
@@ -152,11 +153,11 @@ export function Header() {
                     </div>
                   )}
                 </div>
-                <Button variant="ghost" size="sm" onClick={handleDisconnect}>
+                <Button variant="ghost" size="sm" onClick={handleDisconnect} aria-label="Disconnect wallet" title="Disconnect wallet">
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
                   </svg>
-                  <span className="hidden sm:inline">Exit</span>
+                  <span className="hidden sm:inline">Disconnect</span>
                 </Button>
               </div>
             ) : (

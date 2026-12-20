@@ -11,10 +11,11 @@ import * as useSoundModule from '../../hooks/useSound'
 import * as ToastModule from '../../components/ui/Toast'
 
 // Mock Next.js router
+let pathname = '/lobby'
 const mockPush = vi.fn()
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
-  usePathname: () => '/lobby',
+  usePathname: () => pathname,
 }))
 
 // Mock hooks
@@ -69,6 +70,7 @@ describe('Header', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    pathname = '/lobby'
 
     vi.spyOn(useKaswareModule, 'useKasware').mockReturnValue(defaultKaswareMock)
     vi.spyOn(useWebSocketModule, 'useWebSocket').mockReturnValue(defaultWebSocketMock)
@@ -93,7 +95,7 @@ describe('Header', () => {
     it('navigates to lobby when logo is clicked', () => {
       render(<Header />)
 
-      const logoButton = screen.getByRole('button', { name: /LUCKYCHAMBER/i })
+      const logoButton = screen.getByRole('button', { name: 'Game lobby' })
       logoButton.click()
 
       expect(mockPlay).toHaveBeenCalledWith('click')
@@ -313,20 +315,28 @@ describe('Header', () => {
       expect(onlineIndicator).toBeInTheDocument()
     })
 
-    it('shows exit button when connected', () => {
+    it('names the wallet disconnect button when connected', () => {
       render(<Header />)
 
-      expect(screen.getByText('Exit')).toBeInTheDocument()
+      expect(screen.getByText('Disconnect')).toBeInTheDocument()
     })
 
-    it('calls disconnect and navigates to home when exit is clicked', () => {
+    it('calls disconnect and navigates to home when disconnect is clicked', () => {
       render(<Header />)
 
-      const exitButton = screen.getByText('Exit').closest('button')
+      const exitButton = screen.getByText('Disconnect').closest('button')
       exitButton?.click()
 
       expect(mockDisconnect).toHaveBeenCalled()
       expect(mockPush).toHaveBeenCalledWith('/')
+    })
+
+    it('does not send a room player away when the wallet disconnects', () => {
+      pathname = '/room/active'
+      render(<Header />)
+      screen.getByRole('button', { name: 'Disconnect wallet' }).click()
+      expect(mockDisconnect).toHaveBeenCalled()
+      expect(mockPush).not.toHaveBeenCalled()
     })
 
     it('calls refreshBalance when refresh button is clicked', () => {
