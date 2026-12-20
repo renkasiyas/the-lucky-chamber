@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useId } from 'react'
 import Image from 'next/image'
+import { createPortal } from 'react-dom'
 import { Button } from './ui/Button'
 
 interface WalletSelectionModalProps {
@@ -54,7 +55,7 @@ export function WalletSelectionModal({ isOpen, onClose }: WalletSelectionModalPr
     }
   }
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-void/90 backdrop-blur-sm animate-fade-in"
       onClick={handleBackdropClick}
@@ -115,6 +116,7 @@ export function WalletSelectionModal({ isOpen, onClose }: WalletSelectionModalPr
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
