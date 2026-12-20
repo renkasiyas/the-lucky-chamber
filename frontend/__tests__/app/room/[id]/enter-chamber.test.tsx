@@ -60,9 +60,14 @@ vi.mock('../../../../components/ui/Toast', async () => {
   }
 })
 
-vi.mock('../../../../components/game/ChamberGame', () => ({
-  ChamberGame: () => <div data-testid="chamber-game" />,
-}))
+let reportHistoricalDeath = false
+vi.mock('../../../../components/game/ChamberGame', async () => {
+  const { useEffect } = await import('react')
+  return { ChamberGame: ({ onFinalDeathAnimationComplete }: any) => {
+    useEffect(() => { if (reportHistoricalDeath) onFinalDeathAnimationComplete?.(0) }, [])
+    return <div data-testid="chamber-game" />
+  } }
+})
 vi.mock('../../../../components/game/GameFinishedOverlay', () => ({
   GameFinishedOverlay: () => <div data-testid="game-finished-overlay" />,
 }))
@@ -151,6 +156,7 @@ describe('Enter Chamber', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    reportHistoricalDeath = false
     handlers.clear()
     sent.length = 0
     onSend = (event) => {
@@ -433,6 +439,23 @@ describe('Enter Chamber', () => {
       expect(sent.some((m) => m.event === 'join_room')).toBe(false)
       expect(kasware.sendKaspa).not.toHaveBeenCalled()
       expect(screen.queryByText(DEPOSIT_SENT_COPY)).not.toBeInTheDocument()
+    })
+  })
+
+  describe('result handoff', () => {
+    it('shows results immediately when a death was already presented before SETTLED arrives', async () => {
+      deposit.covenant = false
+      reportHistoricalDeath = true
+      mockUseKasware.mockReturnValue(wallet())
+      const playing = { ...joinedRoom(), state: 'PLAYING', seats: [
+        { ...joinedRoom().seats[0], confirmed: true, alive: true },
+        { ...joinedRoom().seats[1], walletAddress: addressFor('22'), confirmed: true, alive: false },
+      ], rounds: [{ index: 0, shooterSeatIndex: 1, targetSeatIndex: 1, died: true, randomness: 'visual-test', timestamp: Date.now() }] }
+      vi.mocked(global.fetch).mockResolvedValue({ ok: true, json: async () => ({ room: playing }) } as Response)
+      await act(async () => { render(<RoomPage params={Promise.resolve({ id: ROOM_ID })} />) })
+      expect(await screen.findByTestId('chamber-game')).toBeInTheDocument()
+      await act(async () => emit('room:update', { room: { ...playing, state: 'SETTLED' } }))
+      expect(screen.getByTestId('game-finished-overlay')).toBeInTheDocument()
     })
   })
 

@@ -60,6 +60,10 @@ const COVENANT_PHASE_COPY: Record<SeatPhase, { title: string; body: string }> = 
     title: 'Entry coin ready. Waiting for players...',
     body: 'Your KAS is still in your wallet. Next you will sign the pot.',
   },
+  'checking-network': {
+    title: 'Checking the Kaspa network…',
+    body: 'Your wallet will open after the pot deadlines are checked. A brief connection failure is retried once.',
+  },
   'wallet-sign': {
     title: 'Step 2 of 2: sign the pot',
     body: 'Keep this page open. If you are not here when it is your turn to shoot, you lose your stake.',
@@ -121,6 +125,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const [joining, setJoining] = useState(false)
   const [leaving, setLeaving] = useState(false)
   const [showGameFinished, setShowGameFinished] = useState(false)
+  const completedDeathRound = useRef(-1)
   const [gameResultsSeen, setGameResultsSeen] = useState(false) // Tracks if results were revealed (doesn't reset on modal close)
   const [depositFailed, setDepositFailed] = useState(false)
   const [depositSent, setDepositSent] = useState(false)
@@ -538,7 +543,8 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   }, [])
 
   // Handler for when ChamberGame's death animation completes
-  const handleDeathAnimationComplete = useCallback(() => {
+  const handleDeathAnimationComplete = useCallback((roundIndex?: number) => {
+    completedDeathRound.current = roundIndex ?? room?.rounds.at(-1)?.index ?? -1
     // Sync visual dead seats with actual room state now that animation is done
     if (room) {
       const deadSeats = new Set(room.seats.filter(s => !s.alive).map(s => s.index))
@@ -565,6 +571,12 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     }
 
     if (prevRoomStateRef.current === 'PLAYING' && room.state === 'SETTLED') {
+      if (completedDeathRound.current >= (room.rounds.at(-1)?.index ?? 0)) {
+        setShowGameFinished(true)
+        setGameResultsSeen(true)
+        prevRoomStateRef.current = room.state
+        return
+      }
       // Mark that we're waiting for death animation to complete
       // The callback from ChamberGame will set showGameFinished
       pendingVictoryRef.current = true
@@ -576,9 +588,8 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   }, [room?.state])
 
   // Fallback timeout: if animation callback never fires (unmount, timing issue, etc.),
-  // auto-show results after 60 seconds to prevent UI getting stuck at step 4
-  // Note: Must be long enough for ALL pending rounds to animate (each ~12s)
-  // With 6 players, worst case is 5 rounds = 60s of animation
+  // auto-show results after five seconds if its completion signal is lost
+  // The six-shot presentation budget is below five seconds; game timing remains server-owned.
   useEffect(() => {
     if (!pendingVictoryRef.current || showGameFinished) return
 
@@ -588,7 +599,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
         setGameResultsSeen(true)
         pendingVictoryRef.current = false
       }
-    }, 60000) // 60 second safety net (allows all rounds to animate)
+    }, 5000) // Covers the complete short presentation without a minute-long stall
 
     return () => clearTimeout(fallbackTimeout)
   }, [room?.state, showGameFinished])
@@ -706,7 +717,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const isInRoom = !!mySeat
   const custodialDepositPending = !config.deposit.covenant && (retryingDeposit || depositSent || !!mySeat?.depositTxId || !!mySeat?.confirmed)
   const canLeaveRoom = isInRoom && (room.state === 'LOBBY' || room.state === 'FUNDING') && !signedSeat.current && covenant.phase !== 'signed' && !custodialDepositPending
-  const walletRequestOpen = config.deposit.covenant && !covenant.error && (covenant.phase === 'wallet-coin' || covenant.phase === 'wallet-sign')
+  const walletRequestOpen = config.deposit.covenant && !covenant.error && (covenant.phase === 'wallet-coin' || covenant.phase === 'checking-network' || covenant.phase === 'wallet-sign')
 
   // Unified UI state: prevents all UI elements from revealing game end before animation completes
   // On page refresh during SETTLED, we show SETTLED immediately (missed the live animation)
@@ -732,9 +743,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     <div className="min-h-screen bg-void flow-shell">
       {/* Background effects */}
       <div className="fixed inset-0 bg-gradient-to-b from-void via-noir to-void pointer-events-none" />
-      {uiRoomState === 'PLAYING' && (
-        <div className="fixed top-1/3 left-1/2 -translate-x-1/2 w-[600px] h-[300px] bg-blood/10 rounded-full blur-[150px] pointer-events-none animate-pulse" />
-      )}
+
       {uiRoomState !== 'PLAYING' && (
         <div className="fixed top-1/3 left-1/2 -translate-x-1/2 w-[600px] h-[300px] bg-gold/5 rounded-full blur-[150px] pointer-events-none" />
       )}
@@ -899,6 +908,11 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
             data-testid="covenant-funding-status"
           >
             <CardContent>
+              <div className="mb-4 border-b border-edge pb-4 text-sm text-ash space-y-1">
+                <p>Your stake: <strong className="text-chalk">{formatKAS(room.seatPrice, 2)} KAS</strong></p>
+                <p>Full table pot: <strong className="text-chalk">{formatKAS(room.seatPrice * room.maxPlayers, 2)} KAS</strong> from {room.maxPlayers} players.</p>
+                <p className="text-xs">The wallet shows the combined pot. You sign your own input, including its share of the joining fee.</p>
+              </div>
               <div className="flex flex-col items-center gap-3" aria-live="polite">
                 {covenant.error ? (
                   <>
@@ -1053,9 +1067,9 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
         {/* Keep ChamberGame mounted during SETTLED to let death animation complete */}
         {/* Once isUiSettled is true, we replace the barrel with the results table */}
         {(room.state === 'PLAYING' || (room.state === 'SETTLED' && !isUiSettled)) && (
-          <Card variant="danger" className="!bg-noir/80 border-blood/40">
-            <CardContent className="!p-1 md:!p-6 !pt-2 md:!pt-6">
               <ChamberGame
+                key={room.id}
+                readiness={covenant.state ? { opened: covenant.state.open.openings.filter(Boolean).length, total: covenant.state.seats.length } : undefined}
                 room={room}
                 myAddress={address}
                 onPullTrigger={handlePullTrigger}
@@ -1064,8 +1078,6 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                 onRoundRevealed={handleRoundRevealed}
                 serverTimerDeadline={timerDeadline}
               />
-            </CardContent>
-          </Card>
         )}
 
         {/* Seats */}

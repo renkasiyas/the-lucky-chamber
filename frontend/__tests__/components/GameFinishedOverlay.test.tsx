@@ -88,8 +88,8 @@ describe('GameFinishedOverlay', () => {
   it('renders victory state for survivor', () => {
     render(<GameFinishedOverlay {...defaultProps} />)
 
-    expect(screen.getByText('VICTORY!')).toBeInTheDocument()
-    expect(screen.getByText('YOU SURVIVED THE CHAMBER')).toBeInTheDocument()
+    expect(screen.getByText('VICTORY')).toBeInTheDocument()
+    expect(screen.getByText('You walked away alive!')).toBeInTheDocument()
   })
 
   it('renders defeat state for eliminated player', () => {
@@ -103,11 +103,11 @@ describe('GameFinishedOverlay', () => {
     expect(screen.getByText('DEFEATED')).toBeInTheDocument()
   })
 
-  it('transitions from reveal to results phase after 2 seconds', async () => {
+  it('shows the result and actions immediately without a second reveal', async () => {
     render(<GameFinishedOverlay {...defaultProps} />)
 
     // Should show reveal phase initially
-    expect(screen.getByText('VICTORY!')).toBeInTheDocument()
+    expect(screen.getByText('VICTORY')).toBeInTheDocument()
 
     // Advance timers to trigger phase transition (2000ms + buffer)
     act(() => { vi.advanceTimersByTime(2100) })
@@ -143,8 +143,8 @@ describe('GameFinishedOverlay', () => {
     act(() => { vi.advanceTimersByTime(2100) })
 
     // Find elements by class - using text-lg to distinguish from the title
-    const survivorCount = container.querySelector('.text-alive-light.font-display.text-lg')
-    const eliminatedCount = container.querySelector('.text-blood-light.font-display.text-lg')
+    const survivorCount = document.body.querySelector('.text-alive-light.font-semibold')
+    const eliminatedCount = document.body.querySelector('.text-blood-light.font-semibold')
     expect(survivorCount?.textContent).toBe('2')
     expect(eliminatedCount?.textContent).toBe('1')
     expect(screen.getByText('survived')).toBeInTheDocument()
@@ -162,8 +162,8 @@ describe('GameFinishedOverlay', () => {
     // Per survivor: (30 - 1.5) / 2 = 14.25 KAS
     expect(screen.getByText('Your Winnings')).toBeInTheDocument()
     // Find the payout amount in the winnings section (has text-4xl class)
-    const winningsAmount = container.querySelector('.text-4xl.text-alive-light')
-    expect(winningsAmount?.textContent).toBe('14.25')
+    const winningsAmount = document.body.querySelector('.text-gold.text-4xl')
+    expect(winningsAmount).toHaveTextContent('14.25 KAS')
   })
 
   it('displays total pot in stats grid', () => {
@@ -172,7 +172,7 @@ describe('GameFinishedOverlay', () => {
     act(() => { vi.advanceTimersByTime(2100) })
 
     expect(screen.getByText('Total Pot')).toBeInTheDocument()
-    expect(screen.getByText('30')).toBeInTheDocument() // 3 players * 10 KAS
+    expect(screen.getByText('Total Pot').nextElementSibling).toHaveTextContent('30.00 KAS') // 3 players * 10 KAS
   })
 
   it('displays transaction link when payoutTxId is present', () => {
@@ -221,7 +221,7 @@ describe('GameFinishedOverlay', () => {
 
     render(<GameFinishedOverlay {...defaultProps} onDismiss={onDismiss} />)
 
-    const closeButton = screen.getByLabelText('Close')
+    const closeButton = screen.getByLabelText('Close results')
     fireEvent.click(closeButton)
     act(() => { vi.advanceTimersByTime(100) })
 
@@ -301,7 +301,7 @@ describe('GameFinishedOverlay', () => {
 
     // Should display 3 seat indicators (only confirmed players)
     // Each seat is a div with w-10 h-10 rounded-full
-    const seatIndicators = container.querySelectorAll('.w-10.h-10.rounded-full')
+    const seatIndicators = screen.getByLabelText('Final seats').children
     expect(seatIndicators).toHaveLength(3)
   })
 
@@ -311,7 +311,7 @@ describe('GameFinishedOverlay', () => {
     act(() => { vi.advanceTimersByTime(2100) })
 
     // The current player's seat gets gold styling (border-gold class)
-    const goldSeat = container.querySelector('.border-gold')
+    const goldSeat = document.body.querySelector('.border-gold')
     expect(goldSeat).toBeInTheDocument()
   })
 
@@ -324,16 +324,16 @@ describe('GameFinishedOverlay', () => {
     expect(eliminated).toBeInTheDocument()
   })
 
-  it('shows victory emoji and title for winner', () => {
+  it('shows the winner outcome and title', () => {
     render(<GameFinishedOverlay {...defaultProps} />)
 
     act(() => { vi.advanceTimersByTime(2100) })
 
-    expect(screen.getByText('🏆')).toBeInTheDocument()
+    expect(screen.getByText('You walked away alive!')).toBeInTheDocument()
     expect(screen.getByText('VICTORY')).toBeInTheDocument()
   })
 
-  it('shows defeat emoji and title for loser', () => {
+  it('shows the eliminated outcome and title', () => {
     const props = {
       ...defaultProps,
       myAddress: 'player2',
@@ -343,8 +343,8 @@ describe('GameFinishedOverlay', () => {
 
     act(() => { vi.advanceTimersByTime(2100) })
 
-    expect(screen.getByText('💀')).toBeInTheDocument()
-    expect(screen.getByText('ELIMINATED')).toBeInTheDocument()
+    expect(screen.getByText('Your seat was eliminated.')).toBeInTheDocument()
+    expect(screen.getByText('DEFEATED')).toBeInTheDocument()
   })
 
   it('shows winnings section only for survivors', () => {
@@ -371,8 +371,8 @@ describe('GameFinishedOverlay', () => {
 
     act(() => { vi.advanceTimersByTime(2100) })
 
-    // Should not crash, show defeat state
-    expect(screen.getByText('ELIMINATED')).toBeInTheDocument()
+    // Spectators have no losing stake.
+    expect(screen.getByText('GAME OVER')).toBeInTheDocument()
     expect(screen.queryByText('Your Winnings')).not.toBeInTheDocument()
   })
 })
