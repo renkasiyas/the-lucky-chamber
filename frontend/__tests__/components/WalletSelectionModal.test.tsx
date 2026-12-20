@@ -221,7 +221,7 @@ describe('WalletSelectionModal', () => {
         <WalletSelectionModal isOpen={true} onClose={mockOnClose} />
       )
 
-      const backdrop = container.firstChild as HTMLElement
+      const backdrop = screen.getByRole('dialog').parentElement as HTMLElement
       backdrop.click()
 
       expect(mockOnClose).toHaveBeenCalledTimes(1)
@@ -253,7 +253,7 @@ describe('WalletSelectionModal', () => {
         <WalletSelectionModal isOpen={true} onClose={mockOnClose} />
       )
 
-      const backdrop = container.firstChild as HTMLElement
+      const backdrop = screen.getByRole('dialog').parentElement as HTMLElement
       expect(backdrop).toHaveClass('backdrop-blur-sm', 'animate-fade-in')
     })
 
@@ -269,7 +269,7 @@ describe('WalletSelectionModal', () => {
         <WalletSelectionModal isOpen={true} onClose={mockOnClose} />
       )
 
-      const backdrop = container.firstChild as HTMLElement
+      const backdrop = screen.getByRole('dialog').parentElement as HTMLElement
       expect(backdrop).toHaveClass('flex', 'items-center', 'justify-center')
     })
 
@@ -278,12 +278,19 @@ describe('WalletSelectionModal', () => {
         <WalletSelectionModal isOpen={true} onClose={mockOnClose} />
       )
 
-      const backdrop = container.firstChild as HTMLElement
+      const backdrop = screen.getByRole('dialog').parentElement as HTMLElement
       expect(backdrop).toHaveClass('fixed', 'inset-0', 'z-50')
     })
   })
 
   describe('Accessibility', () => {
+    it('mounts at the page root even inside a transformed card', () => {
+      const { container } = render(<div style={{ transform: 'translateY(0)' }}><WalletSelectionModal isOpen={true} onClose={mockOnClose} /></div>)
+      const dialog = screen.getByRole('dialog')
+      expect(container).not.toContainElement(dialog)
+      expect(dialog.parentElement?.parentElement).toBe(document.body)
+    })
+
     it('names the dialog, keeps keyboard focus inside, and restores focus on close', () => {
       const trigger = document.createElement('button')
       document.body.appendChild(trigger)
