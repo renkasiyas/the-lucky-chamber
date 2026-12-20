@@ -20,7 +20,7 @@ const variantStyles: Record<ButtonVariant, string> = {
   primary: `
     bg-gradient-to-r from-gold to-gold-dark text-void font-semibold
     hover:from-gold-light hover:to-gold
-    shadow-md hover:shadow-gold
+    shadow-sm hover:brightness-110
     disabled:from-gold/40 disabled:to-gold-dark/40 disabled:cursor-not-allowed disabled:shadow-none
   `,
   secondary: `
@@ -31,7 +31,7 @@ const variantStyles: Record<ButtonVariant, string> = {
   danger: `
     bg-gradient-to-r from-blood to-blood-light text-chalk font-semibold
     hover:from-blood-light hover:to-blood
-    shadow-md hover:shadow-blood
+    shadow-sm hover:brightness-110
     disabled:from-blood/40 disabled:to-blood/40 disabled:cursor-not-allowed disabled:shadow-none
   `,
   ghost: `
@@ -42,9 +42,9 @@ const variantStyles: Record<ButtonVariant, string> = {
 }
 
 const sizeStyles: Record<ButtonSize, string> = {
-  sm: 'px-3 py-1.5 text-sm rounded-lg gap-1.5',
-  md: 'px-5 py-2.5 text-base rounded-lg gap-2',
-  lg: 'px-7 py-3.5 text-lg rounded-xl gap-2.5',
+  sm: 'min-h-11 px-3 py-2 text-sm rounded-lg gap-1.5',
+  md: 'min-h-12 px-5 py-3 text-base rounded-lg gap-2',
+  lg: 'min-h-13 px-7 py-3.5 text-lg rounded-xl gap-2.5',
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -77,7 +77,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         onClick={handleClick}
         className={`
           inline-flex items-center justify-center
-          transition-all duration-200 ease-out
+          transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out
           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2 focus-visible:ring-offset-void
           active:scale-[0.98]
           ${variantStyles[variant]}

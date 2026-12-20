@@ -271,6 +271,17 @@ describe('RoomManager', () => {
       expect(mockRoom.state).toBe(RoomState.ABORTED)
     })
 
+    it('keeps a funded covenant room open and reports that leaving was refused', async () => {
+      const room = createMockRoom({ state: RoomState.FUNDING, seats: [{ index: 0, walletAddress: 'kaspatest:wallet1', depositAddress: 'kaspatest:seat0deposit', depositTxId: null, amount: 25, confirmed: false, confirmedAt: null, clientSeed: null, alive: true, knsName: null, avatarUrl: null }] })
+      vi.mocked(store.getRoom).mockReturnValue(room)
+      const covenant = vi.spyOn(roomManager, 'covenant', 'get').mockReturnValue({ holdsFunds: () => true } as any)
+      try {
+        expect(await roomManager.leaveRoom(room.id, 'kaspatest:wallet1')).toBe(false)
+        expect(room.state).toBe(RoomState.FUNDING)
+        expect(store.deleteSeat).not.toHaveBeenCalled()
+      } finally { covenant.mockRestore() }
+    })
+
     it('should mark player as dead during PLAYING', async () => {
       const mockRoom = createMockRoom({
         state: RoomState.PLAYING,

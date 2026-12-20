@@ -204,6 +204,33 @@ describe('Enter Chamber', () => {
     const messages = (event: string) => sent.filter((m) => m.event === event)
     const signer = () => wallet({ signJoin: vi.fn(async () => SIGNATURE) })
 
+    it('releases a waiting seat and navigates only after this room is acknowledged', async () => {
+      const kasware = signer()
+      mockUseKasware.mockReturnValue(kasware)
+      await enterChamber()
+      expect(screen.getByText('Players').parentElement).toHaveTextContent('1/2')
+      onSend = () => {}
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /leave room/i })) })
+      expect(messages('leave_room')).toEqual([{ event: 'leave_room', payload: { roomId: ROOM_ID } }])
+      expect(mockRouter.push).not.toHaveBeenCalledWith('/lobby')
+      await act(async () => emit('room:left', { roomId: 'another-room' }))
+      expect(mockRouter.push).not.toHaveBeenCalledWith('/lobby')
+      await act(async () => emit('room:left', { roomId: ROOM_ID }))
+      expect(mockRouter.push).toHaveBeenCalledWith('/lobby')
+      expect(kasware.sendKaspa).not.toHaveBeenCalled()
+      expect(kasware.signJoin).not.toHaveBeenCalled()
+    })
+
+    it('keeps the waiting room visible and allows retry when leaving fails', async () => {
+      mockUseKasware.mockReturnValue(signer())
+      await enterChamber()
+      onSend = event => { if (event === 'leave_room') queueMicrotask(() => emit('error', { message: 'Your pot is already funded.' })) }
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /leave room/i })) })
+      expect(toastError).toHaveBeenCalledWith('Your pot is already funded.')
+      expect(mockRouter.push).not.toHaveBeenCalledWith('/lobby')
+      expect(screen.getByRole('button', { name: /leave room/i })).toBeEnabled()
+    })
+
     let potCoins: unknown[] = []
 
     beforeEach(() => {
@@ -423,6 +450,20 @@ describe('Enter Chamber', () => {
       await waitFor(() => expect(kasware.sendKaspa).toHaveBeenCalled())
       expect(await screen.findByText(DEPOSIT_SENT_COPY)).toBeInTheDocument()
       expect(toastSuccess).toHaveBeenCalledWith('Deposit sent! Waiting for confirmation...')
+    })
+
+    it('keeps Leave unavailable while a deposit is in flight or awaiting confirmation', async () => {
+      let finishSend!: (txid: string) => void
+      const kasware = wallet({ sendKaspa: vi.fn(() => new Promise<string>(resolve => { finishSend = resolve })) })
+      mockUseKasware.mockReturnValue(kasware)
+      await enterChamber()
+      await waitFor(() => expect(kasware.sendKaspa).toHaveBeenCalled())
+      const leave = screen.queryByRole('button', { name: /Leave room/ })
+      if (leave) expect(leave).toBeDisabled()
+      await act(async () => { finishSend(TXID) })
+      expect(await screen.findByText(DEPOSIT_SENT_COPY)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Leave room/ })).not.toBeInTheDocument()
+      expect(sent.filter(m => m.event === 'leave_room')).toHaveLength(0)
     })
 
     it('never shows the sent state when the wallet send fails', async () => {

@@ -68,18 +68,19 @@ export function Header() {
 
   const handleDisconnect = () => {
     disconnect()
-    router.push('/')
+    if (!pathname.startsWith('/room/')) router.push('/')
   }
 
   return (
-    <header className="sticky top-0 z-40 bg-noir/95 border-b border-edge backdrop-blur-md">
+    <header className="sticky top-0 z-40 material-toolbar border-b border-edge/70">
       <div className="max-w-7xl mx-auto px-4 py-3">
         <div className="flex items-center justify-between">
           {/* Logo / Title */}
           <div className="flex items-center gap-4">
             <button
               onClick={() => { play('click'); router.push('/lobby') }}
-              className="flex items-center gap-2 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold rounded-lg"
+              aria-label="Game lobby"
+              className="min-w-11 flex items-center gap-2 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold rounded-lg"
             >
               {/* Chamber icon */}
               <div className="relative w-8 h-8">
@@ -88,7 +89,7 @@ export function Header() {
                 <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-gold/80" />
               </div>
               <div className="hidden sm:block">
-                <h1 className="font-display text-xl tracking-wider leading-none">
+                <h1 className="font-brand text-xl tracking-wider leading-none">
                   <span className="text-gradient-gold">LUCKY</span>
                   <span className="text-chalk ml-1">CHAMBER</span>
                 </h1>
@@ -152,11 +153,11 @@ export function Header() {
                     </div>
                   )}
                 </div>
-                <Button variant="ghost" size="sm" onClick={handleDisconnect}>
+                <Button variant="ghost" size="sm" onClick={handleDisconnect} aria-label="Disconnect wallet" title="Disconnect wallet">
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
                   </svg>
-                  <span className="hidden sm:inline">Exit</span>
+                  <span className="hidden sm:inline">Disconnect</span>
                 </Button>
               </div>
             ) : (

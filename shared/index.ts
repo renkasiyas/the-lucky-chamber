@@ -123,6 +123,7 @@ export const WSEvent = {
 
   // Server -> Client
   ROOM_UPDATE: 'room:update',
+  ROOM_LEFT: 'room:left', // Confirmation that the player's waiting-room seat was released
   ROOM_ASSIGNED: 'room:assigned', // Player assigned to room from queue
   GAME_START: 'game:start',
   TURN_START: 'turn:start',
