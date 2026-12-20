@@ -3,7 +3,7 @@
 
 import { ReactNode } from 'react'
 
-interface CardProps {
+interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   children: ReactNode
   className?: string
   variant?: 'default' | 'elevated' | 'danger'
@@ -31,20 +31,21 @@ interface CardFooterProps {
 }
 
 const cardVariants = {
-  default: 'bg-noir/80 border-edge',
-  elevated: 'bg-noir/90 border-edge-light shadow-lg shadow-black/30',
+  default: 'bg-noir border-edge',
+  elevated: 'bg-noir border-edge-light shadow-sm shadow-black/20',
   danger: 'bg-blood-muted border-blood/30',
 }
 
-export function Card({ children, className = '', variant = 'default', style }: CardProps) {
+export function Card({ children, className = '', variant = 'default', style, ...props }: CardProps) {
   return (
     <div
       className={`
-        border rounded-xl backdrop-blur-sm
+        border rounded-2xl
         ${cardVariants[variant]}
         ${className}
       `.trim().replace(/\s+/g, ' ')}
       style={style}
+      {...props}
     >
       {children}
     </div>

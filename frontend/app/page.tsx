@@ -25,7 +25,7 @@ export default function Home() {
   }, [connected, initializing, router])
 
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center p-3 md:p-4 bg-void relative overflow-hidden">
+    <main className="min-h-screen flex flex-col items-center justify-center px-5 py-10 md:py-16 bg-void relative overflow-hidden">
       {/* Background gradient */}
       <div className="absolute inset-0 bg-gradient-to-b from-void via-noir to-void" />
 
@@ -33,17 +33,13 @@ export default function Home() {
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-gold/5 rounded-full blur-[120px]" />
 
       {/* Content - tighter spacing on mobile */}
-      <div className="relative z-10 max-w-lg w-full space-y-6 md:space-y-10">
+      <div className="relative z-10 max-w-lg w-full space-y-7 md:space-y-9">
         {/* Hero - compact on mobile */}
         <div className="text-center space-y-2 md:space-y-4 animate-fade-in">
-          <div className="inline-block">
-            <h1 className="font-display text-5xl md:text-7xl tracking-wider text-gradient-gold">
-              THE LUCKY
-            </h1>
-            <h1 className="font-display text-5xl md:text-7xl tracking-wider text-chalk -mt-1 md:-mt-2">
-              CHAMBER
-            </h1>
-          </div>
+          <h1 className="font-brand text-6xl md:text-8xl leading-[0.9]">
+            <span className="block text-gradient-gold">THE LUCKY</span>
+            <span className="block text-chalk">CHAMBER</span>
+          </h1>
 
           <div className="divider-gold w-36 md:w-48 mx-auto" />
 
@@ -96,11 +92,11 @@ export default function Home() {
         {/* How to Play - compact on mobile */}
         <div className="animate-slide-up" style={{ animationDelay: '0.4s', opacity: 0 }}>
           <div className="border border-edge bg-noir/80 rounded-lg p-4 md:p-6 backdrop-blur-sm">
-            <h3 className="font-display text-lg md:text-xl tracking-wide text-gold mb-3 md:mb-4">THE RULES</h3>
-            <ul className="space-y-2 md:space-y-3 text-xs md:text-sm stagger-children">
+            <h3 className="font-display text-lg md:text-xl tracking-wide text-gold mb-3 md:mb-4">How it works</h3>
+            <ul className="space-y-2 md:space-y-3 text-sm stagger-children">
               {[
                 { num: '01', text: 'Connect your wallet' },
-                { num: '02', text: 'Join a table — 6 players, equal stakes' },
+                { num: '02', text: 'Find a match or invite friends. Equal stakes.' },
                 { num: '03', text: 'The chamber spins. One falls.' },
                 { num: '04', text: 'Survivors split the pot' },
                 { num: '05', text: 'Stay online. Miss your own shot and you lose.' },

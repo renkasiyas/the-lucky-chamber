@@ -47,31 +47,35 @@ interface GameConfig {
 export default function LobbyPage() {
   const router = useRouter()
   const { connected, initializing, address } = useKasware()
-  const [activeTab, setActiveTab] = useState<LobbyTab>('custom')
+  const [activeTab, setActiveTab] = useState<LobbyTab>('quickmatch')
   const [loading, setLoading] = useState(false)
   const [customMode, setCustomMode] = useState<'REGULAR' | 'EXTREME'>('REGULAR')
   const [customPlayerCount, setCustomPlayerCount] = useState(6)
   const [customPrice, setCustomPrice] = useState<string>('25')
+  const [configError, setConfigError] = useState(false)
+  const [configAttempt, setConfigAttempt] = useState(0)
   const [config, setConfig] = useState<GameConfig | null>(null)
   // Deadlines are kept in this browser's own time, so a wrong clock does not matter.
   const [queue, setQueue] = useState<{ people: number; bots: number; botsAt: number | null; fullAt: number | null }>({ people: 0, bots: 0, botsAt: null, fullAt: null })
   const [now, setNow] = useState(() => Date.now())
   const [inQueue, setInQueue] = useState(false)
+  const [queueLeaving, setQueueLeaving] = useState(false)
   const [botsEnabled, setBotsEnabled] = useState<boolean | null>(null) // null until the server has answered
   const [acceptBots, setAcceptBots] = useState(true)
   const withBots = botsEnabled === true && acceptBots
   const droppedFromQueue = useRef(false)
+  const queueExitRequested = useRef(false)
   const prevOnlineCountRef = useRef<number | null>(null)
   const toast = useToast()
   const { play } = useSound()
-  const activeRoomChecked = useRef(false)
+  const activeRoomChecked = useRef<string | null>(null)
 
   const ws = useWebSocket(appConfig.ws.url)
 
   // Check if user is already in an active room and redirect (runs once per address)
   useEffect(() => {
-    if (!address || activeRoomChecked.current) return
-    activeRoomChecked.current = true
+    if (!address || activeRoomChecked.current === address) return
+    activeRoomChecked.current = address
 
     const checkActiveRoom = async () => {
       try {
@@ -94,23 +98,22 @@ export default function LobbyPage() {
   useEffect(() => {
     const fetchConfig = async () => {
       try {
+        setConfigError(false)
         const response = await fetch(`${appConfig.api.baseUrl}/api/config`)
         if (response.ok) {
           const data = await response.json()
           setConfig(data)
-          // Default to custom if enabled, otherwise quickmatch
-          if (data.customRoom.enabled) {
-            setActiveTab('custom')
-          } else {
-            setActiveTab('quickmatch')
-          }
-        }
+          setActiveTab(data.quickMatch.enabled ? 'quickmatch' : 'custom')
+          setCustomPrice(String(data.customRoom.minSeatPrice))
+          setCustomPlayerCount(data.customRoom.maxPlayers)
+        } else { setConfigError(true) }
       } catch (err) {
         console.error('Failed to fetch config:', err)
+        setConfigError(true)
       }
     }
     fetchConfig()
-  }, [])
+  }, [configAttempt])
 
   useEffect(() => {
     setAcceptBots(localStorage.getItem(BOTS_KEY) !== 'false')
@@ -188,13 +191,16 @@ export default function LobbyPage() {
     })
 
     const unsubQueueLeft = ws.subscribe('queue:left', () => {
+      setQueueLeaving(false)
       setInQueue(false)
+      toast.info('Left queue')
     })
 
     const unsubError = ws.subscribe('error', (payload: { message: string }) => {
       // If there's an error while in queue, reset state
       if (inQueue) {
-        setInQueue(false)
+        if (!queueLeaving) setInQueue(false)
+        setQueueLeaving(false)
         toast.error(payload.message || 'Queue error')
       }
     })
@@ -206,7 +212,7 @@ export default function LobbyPage() {
       unsubQueueLeft()
       unsubError()
     }
-  }, [ws.connected, ws.subscribe, address, router, toast, inQueue, config?.quickMatch.seatPrice])
+  }, [ws.connected, ws.subscribe, address, router, toast, inQueue, queueLeaving, config?.quickMatch.seatPrice])
 
   // The server drops people who disconnect while waiting, so take the place again after a connection loss.
   useEffect(() => {
@@ -214,7 +220,8 @@ export default function LobbyPage() {
       droppedFromQueue.current = inQueue
     } else if (droppedFromQueue.current) {
       droppedFromQueue.current = false
-      joinQueue()
+      if (queueExitRequested.current) handleLeaveQueue()
+      else joinQueue()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws.connected])
@@ -264,17 +271,31 @@ export default function LobbyPage() {
       return
     }
 
+    queueExitRequested.current = false
     setInQueue(true)
     joinQueue()
     toast.info('Searching for players...')
   }
 
   const handleLeaveQueue = () => {
+    if (!ws.connected) {
+      toast.error('Reconnecting. Try again when connected.')
+      return
+    }
+    queueExitRequested.current = true
     droppedFromQueue.current = false
-    if (ws.connected) ws.send('leave_queue', { walletAddress: address })
-    setInQueue(false)
-    toast.info('Left queue')
+    setQueueLeaving(true)
+    ws.send('leave_queue', { walletAddress: address })
   }
+
+  useEffect(() => {
+    if (!queueLeaving) return
+    const timeout = setTimeout(() => {
+      setQueueLeaving(false)
+      toast.error('Could not confirm leaving. Please try again.')
+    }, 8000)
+    return () => clearTimeout(timeout)
+  }, [queueLeaving, toast])
 
   const handleCreateCustomRoom = () => {
     const price = parseFloat(customPrice)
@@ -322,366 +343,88 @@ export default function LobbyPage() {
       : `Room full in ${secondsTo(queue.fullAt)}s`
 
   return (
-    <div className="min-h-screen bg-void pt-14 md:pt-20 pb-4 md:pb-8">
-      {/* Background effects */}
-      <div className="fixed inset-0 bg-gradient-to-b from-void via-noir to-void pointer-events-none" />
-      <div className="fixed top-1/3 left-1/2 -translate-x-1/2 w-[800px] h-[400px] bg-gold/3 rounded-full blur-[150px] pointer-events-none" />
+    <div className="min-h-screen bg-void flow-shell">
+      <div className="relative max-w-xl mx-auto px-5 space-y-6">
+        <header className="pt-3 md:pt-6">
+          <p className="flow-eyebrow mb-2">The Lucky Chamber</p>
+          <h1 className="font-display text-3xl md:text-4xl text-chalk">Choose your table.</h1>
+          <p className="text-ash text-sm mt-3">Find other players or bring your own.</p>
+        </header>
 
-      <div className="relative z-10 max-w-2xl mx-auto px-3 md:px-4 space-y-4 md:space-y-8">
-        {/* Header - compact on mobile */}
-        <div className="text-center animate-fade-in">
-          <h1 className="font-display text-3xl md:text-5xl tracking-wider mb-1 md:mb-2">
-            <span className="text-gradient-gold">GAME</span>
-            <span className="text-chalk ml-2 md:ml-3">LOBBY</span>
-          </h1>
-          <div className="divider-gold w-24 md:w-32 mx-auto" />
+        <div role="tablist" aria-label="Table type" className="grid grid-cols-2 p-1 bg-smoke rounded-xl border border-edge">
+          {(['quickmatch', 'custom'] as const).map(tab => (
+            <button key={tab} role="tab" id={`tab-${tab}`} aria-selected={activeTab === tab} aria-controls={`panel-${tab}`}
+              disabled={inQueue || !config || !(tab === 'quickmatch' ? config.quickMatch.enabled : config.customRoom.enabled)}
+              onClick={() => { play('click'); setActiveTab(tab) }}
+              className={`rounded-lg px-3 py-3 text-sm font-medium transition-colors disabled:cursor-not-allowed ${activeTab === tab ? 'bg-gold text-void shadow-sm' : 'text-ash hover:text-chalk'}`}>
+              {tab === 'quickmatch' ? 'QUICK MATCH' : 'CREATE ROOM'}
+            </button>
+          ))}
         </div>
+        {!config && (configError ? <div className="text-center py-8 space-y-4"><p role="alert" className="text-ash">Couldn’t load tables. Check your connection and try again.</p><Button variant="secondary" onClick={() => setConfigAttempt(n => n + 1)}>Try again</Button></div> : <p role="status" className="text-ash text-center py-10">Loading tables…</p>)}
 
-        {/* Tab Selector - compact on mobile */}
-        <div className="flex gap-1 p-1 md:p-1.5 bg-noir border border-edge rounded-lg md:rounded-xl animate-slide-up" style={{ animationDelay: '0.1s', opacity: 0 }}>
-          <button
-            onClick={() => { play('click'); setActiveTab('custom') }}
-            className={`flex-1 py-2 md:py-3 px-3 md:px-4 rounded-md md:rounded-lg font-display text-sm md:text-base tracking-wide transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold ${
-              activeTab === 'custom'
-                ? 'bg-gradient-to-r from-gold to-gold-dark text-void shadow-gold'
-                : 'text-ash hover:text-chalk'
-            }`}
-          >
-            CREATE ROOM
-          </button>
-          <button
-            onClick={() => { play('click'); config?.quickMatch.enabled && setActiveTab('quickmatch') }}
-            disabled={!config?.quickMatch.enabled}
-            className={`flex-1 py-2 md:py-3 px-3 md:px-4 rounded-md md:rounded-lg font-display text-sm md:text-base tracking-wide transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold ${
-              !config?.quickMatch.enabled
-                ? 'text-ember cursor-not-allowed opacity-50'
-                : activeTab === 'quickmatch'
-                  ? 'bg-gradient-to-r from-gold to-gold-dark text-void shadow-gold'
-                  : 'text-ash hover:text-chalk'
-            }`}
-          >
-            QUICK MATCH
-          </button>
-        </div>
-
-        {/* Quick Match Panel */}
         {activeTab === 'quickmatch' && config?.quickMatch.enabled && (
-          <Card variant="elevated" className="animate-slide-up" style={{ animationDelay: '0.2s', opacity: 0 }}>
-            <CardContent className="!p-4 md:!p-6 space-y-4 md:space-y-6">
-              <div className="text-center">
-                <div className="inline-flex items-center gap-2 md:gap-3 px-3 md:px-4 py-1.5 md:py-2 bg-smoke/50 border border-edge rounded-full mb-2 md:mb-4">
-                  <div className="relative">
-                    <div className="w-2 h-2 bg-alive-light rounded-full" />
-                    <div className="absolute inset-0 w-2 h-2 bg-alive-light rounded-full animate-ping opacity-75" />
-                  </div>
-                  <span className="text-xs md:text-sm font-mono text-ash">
-                    {queue.people} {queue.people === 1 ? 'player' : 'players'} waiting{withBots && queue.bots > 0 ? `, ${queue.bots} ${queue.bots === 1 ? 'bot' : 'bots'}` : ''}
-                  </span>
-                </div>
-                <p className="text-ash text-xs md:text-sm">
-                  {withBots
-                    ? `People get ${config.quickMatch.botsAfterSeconds} seconds to join. Then bots take the empty seats.`
-                    : `The room starts when ${config.quickMatch.minPlayers} players have joined.`}
-                </p>
+          <Card variant="elevated" id="panel-quickmatch" role="tabpanel" aria-labelledby="tab-quickmatch">
+            <CardContent className="space-y-6 !p-5 md:!p-7">
+              <div>
+                <h2 className="font-display text-2xl text-chalk">A seat at the next table.</h2>
+                <p className="text-sm text-ash mt-2">{queue.people} {queue.people === 1 ? 'player' : 'players'} waiting{withBots && queue.bots > 0 ? `, ${queue.bots} ${queue.bots === 1 ? 'bot' : 'bots'}` : ''}</p>
               </div>
-
-              {/* Quick Match Info - compact on mobile */}
-              <div className="grid grid-cols-3 gap-2 md:gap-3">
-                <div className="bg-smoke/50 border border-edge p-2 md:p-4 rounded-lg md:rounded-xl text-center">
-                  <span className="text-[8px] md:text-[10px] font-mono text-ember uppercase tracking-wider block mb-0.5 md:mb-1">Entry</span>
-                  <span className="font-display text-lg md:text-2xl text-gold">{config.quickMatch.seatPrice}</span>
-                  <span className="text-[10px] md:text-xs text-ash ml-0.5 md:ml-1">KAS</span>
-                </div>
-                <div className="bg-smoke/50 border border-edge p-2 md:p-4 rounded-lg md:rounded-xl text-center">
-                  <span className="text-[8px] md:text-[10px] font-mono text-ember uppercase tracking-wider block mb-0.5 md:mb-1">Players</span>
-                  <span className="font-display text-lg md:text-2xl text-chalk">{config.quickMatch.minPlayers}</span>
-                </div>
-                <div className="bg-smoke/50 border border-edge p-2 md:p-4 rounded-lg md:rounded-xl text-center">
-                  <span className="text-[8px] md:text-[10px] font-mono text-ember uppercase tracking-wider block mb-0.5 md:mb-1">Win</span>
-                  <span className="font-display text-lg md:text-2xl text-alive-light">
-                    {formatKASPrecise(calculatePayouts(
-                      config.quickMatch.seatPrice,
-                      config.quickMatch.minPlayers,
-                      config.houseCutPercent,
-                      config.quickMatch.minPlayers - 1
-                    ).perSurvivor, 2)}
-                  </span>
-                  <span className="text-[10px] md:text-xs text-ash ml-0.5 md:ml-1 hidden md:inline">KAS</span>
-                </div>
-              </div>
-
-              {/* Quick Match Button */}
+              <dl className="grid grid-cols-3 gap-3 border-y border-edge py-5">
+                <div><dt className="text-xs text-ash mb-2">Entry</dt><dd className="text-lg font-semibold text-gold tabular-nums">{config.quickMatch.seatPrice} <span className="text-xs font-normal">KAS</span></dd></div>
+                <div><dt className="text-xs text-ash mb-2">Players</dt><dd className="text-lg font-semibold text-chalk">{config.quickMatch.minPlayers}</dd></div>
+                <div><dt className="text-xs text-ash mb-2">Survivor payout*</dt><dd className="text-lg font-semibold text-chalk tabular-nums">{formatKASPrecise(calculatePayouts(config.quickMatch.seatPrice, config.quickMatch.minPlayers, config.houseCutPercent, config.quickMatch.minPlayers - 1).perSurvivor, 2)} <span className="text-xs font-normal">KAS</span></dd></div>
+              </dl>
+              {botsEnabled && (
+                <button role="switch" aria-checked={acceptBots} aria-label="Play with bots" disabled={inQueue}
+                  onClick={() => { play('click'); toggleBots() }}
+                  className="w-full flex items-center gap-4 text-left rounded-xl bg-smoke p-4 disabled:opacity-60">
+                  <span className="flex-1"><span className="block text-sm font-medium text-chalk">Play with bots</span><span className="block text-xs text-ash mt-1">The house runs the bots and bets its own money</span></span>
+                  <span aria-hidden="true" className={`relative shrink-0 w-11 h-6 rounded-full transition-colors ${acceptBots ? 'bg-gold' : 'bg-gunmetal'}`}><span className={`absolute top-0.5 w-5 h-5 rounded-full shadow-sm transition-transform ${acceptBots ? 'bg-void translate-x-5' : 'bg-chalk translate-x-0.5'}`} /></span>
+                </button>
+              )}
+              <p className="text-sm text-ash">{withBots ? `People get ${config.quickMatch.botsAfterSeconds} seconds to join. Then bots take the empty seats.` : `The room starts when ${config.quickMatch.minPlayers} players have joined.`}</p>
               {!inQueue ? (
-                <Button
-                  variant="primary"
-                  size="lg"
-                  fullWidth
-                  loading={loading || botsEnabled === null}
-                  onClick={handleQuickMatch}
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
-                  <span>FIND MATCH</span>
-                </Button>
+                <Button variant="primary" size="lg" fullWidth loading={loading || botsEnabled === null} disabled={!ws.connected} onClick={handleQuickMatch}>FIND MATCH</Button>
               ) : (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-center gap-3 py-4">
-                    <div className="w-5 h-5 border-2 border-gold border-t-transparent rounded-full animate-spin" />
-                    <span className="text-gold font-display tracking-wider tabular-nums" role="status">{waitingFor}</span>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="lg"
-                    fullWidth
-                    onClick={handleLeaveQueue}
-                  >
-                    CANCEL
-                  </Button>
+                  <p role="status" className="text-gold text-sm text-center tabular-nums">{!ws.connected ? 'Reconnecting to your queue…' : waitingFor}</p>
+                  <Button variant="secondary" size="lg" fullWidth loading={queueLeaving} disabled={!ws.connected} onClick={handleLeaveQueue}>{queueLeaving ? 'Leaving queue…' : 'CANCEL'}</Button>
                 </div>
               )}
-
-              {/* Whether bots may take empty seats in this player's game */}
-              {botsEnabled && (
-                <div className="border-t border-edge pt-4 mt-2">
-                  <button
-                    role="switch"
-                    aria-checked={acceptBots}
-                    aria-label="Play with bots"
-                    disabled={inQueue}
-                    onClick={() => { play('click'); toggleBots() }}
-                    className="w-full disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-between p-3 bg-smoke/30 border border-edge hover:border-edge-light rounded-lg transition-colors group"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-gunmetal flex items-center justify-center">
-                        <svg className="w-4 h-4 text-ember" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                        </svg>
-                      </div>
-                      <div className="text-left">
-                        <span className="text-xs font-mono text-ember uppercase tracking-wider block">Play with bots</span>
-                        <span className="text-xs text-ash">The house runs the bots and bets its own money</span>
-                      </div>
-                    </div>
-                    <div className={`relative w-11 h-6 rounded-full transition-colors ${acceptBots ? 'bg-alive' : 'bg-gunmetal'}`}>
-                      <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-chalk shadow transition-transform ${acceptBots ? 'translate-x-5' : 'translate-x-0.5'}`} />
-                    </div>
-                  </button>
-                </div>
-              )}
+              <p className="text-xs text-ember">*Estimated after the {config.houseCutPercent}% house fee, before network fees. Review the exact amount in your wallet.</p>
             </CardContent>
           </Card>
         )}
 
-        {/* Custom Room Panel */}
-        {activeTab === 'custom' && (
-          <Card variant="elevated" className="animate-slide-up" style={{ animationDelay: '0.2s', opacity: 0 }}>
-            <CardContent className="space-y-6">
-              {!config?.customRoom.enabled ? (
-                <div className="text-center py-12">
-                  <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-smoke/50 border border-edge mb-4">
-                    <svg className="w-8 h-8 text-gold" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                  </div>
-                  <h3 className="font-display text-2xl text-gold tracking-wider mb-2">COMING SOON</h3>
-                  <p className="text-ash text-sm max-w-xs mx-auto">
-                    Custom rooms are being prepared. Use Quick Match to start playing now.
-                  </p>
-                </div>
-              ) : (
-              <>
-              <p className="text-ash text-sm text-center">
-                Configure your private chamber and await your challengers.
-              </p>
-
-              {/* Mode Selector */}
+        {activeTab === 'custom' && config?.customRoom.enabled && (
+          <Card variant="elevated" id="panel-custom" role="tabpanel" aria-labelledby="tab-custom">
+            <CardContent className="space-y-6 !p-5 md:!p-7">
+              <div><h2 className="font-display text-2xl text-chalk">Bring your own players.</h2><p className="text-sm text-ash mt-2">Share a private room link with friends. Bots don’t join private rooms.</p></div>
+              <fieldset>
+                <legend className="text-sm font-medium text-chalk mb-3">Game mode</legend>
+                <div className="flex gap-2">{(['REGULAR', 'EXTREME'] as const).filter(mode => config.modes[mode].enabled).map(mode => <button key={mode} aria-pressed={customMode === mode} onClick={() => { play('click'); setCustomMode(mode) }} className={`px-4 py-2 rounded-lg border text-sm ${customMode === mode ? 'border-gold/50 bg-gold/10 text-gold' : 'border-edge text-ash'}`}>{mode === 'REGULAR' ? 'REGULAR' : 'LAST MAN STANDING'}</button>)}</div>
+                <p className="text-xs text-ash mt-3">{customMode === 'REGULAR' ? `${customPlayerCount} players. One falls; survivors split the pot.` : config.modes[customMode].description}</p>
+              </fieldset>
+              <fieldset>
+                <legend className="text-sm font-medium text-chalk mb-3">Players</legend>
+                <div className="flex gap-2">{Array.from({ length: config.customRoom.maxPlayers - config.customRoom.minPlayers + 1 }, (_, i) => config.customRoom.minPlayers + i).map(n => <button key={n} aria-pressed={customPlayerCount === n} onClick={() => { play('click'); setCustomPlayerCount(n) }} className={`flex-1 rounded-lg border py-2 text-sm font-medium ${customPlayerCount === n ? 'border-gold/50 bg-gold/10 text-gold' : 'border-edge bg-smoke text-ash'}`}>{n}</button>)}</div>
+              </fieldset>
               <div>
-                <label className="block text-xs font-mono text-ember uppercase tracking-wider mb-3">
-                  Game Mode
-                </label>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {/* Regular Mode */}
-                  <button
-                    onClick={() => { play('click'); setCustomMode('REGULAR') }}
-                    disabled={!config?.modes.REGULAR.enabled}
-                    className={`group relative p-5 rounded-xl border-2 transition-all text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2 focus-visible:ring-offset-noir ${
-                      !config?.modes.REGULAR.enabled
-                        ? 'border-edge bg-smoke/30 cursor-not-allowed opacity-50'
-                        : customMode === 'REGULAR'
-                          ? 'border-gold bg-gold/10'
-                          : 'border-edge bg-smoke/50 hover:border-edge-light'
-                    }`}
-                  >
-                    {customMode === 'REGULAR' && config?.modes.REGULAR.enabled && (
-                      <div className="absolute inset-0 rounded-xl bg-gold/5 blur-xl" />
-                    )}
-                    <div className="relative">
-                      <div className="flex items-center gap-2 mb-2">
-                        <span className={`font-display text-lg tracking-wider ${customMode === 'REGULAR' && config?.modes.REGULAR.enabled ? 'text-gold' : 'text-chalk'}`}>
-                          REGULAR
-                        </span>
-                        <div className="flex gap-0.5">
-                          {Array.from({ length: 6 }, (_, i) => (
-                            <div
-                              key={i}
-                              className={`w-1.5 h-1.5 rounded-full ${i === 3 ? 'bg-blood-light' : 'bg-edge-light'}`}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                      <div className="text-xs text-ash font-mono mb-2">{customPlayerCount} PLAYERS</div>
-                      <div className="text-sm text-ember">
-                        {config?.modes.REGULAR.description || 'Classic chamber. One bullet, six souls. One falls, five split the pot.'}
-                      </div>
-                    </div>
-                  </button>
-
-                  {/* Extreme Mode */}
-                  <button
-                    onClick={() => { play('click'); config?.modes.EXTREME.enabled && setCustomMode('EXTREME') }}
-                    disabled={!config?.modes.EXTREME.enabled}
-                    className={`relative p-5 rounded-xl border-2 transition-all text-left ${
-                      !config?.modes.EXTREME.enabled
-                        ? 'border-edge bg-smoke/30 cursor-not-allowed opacity-50'
-                        : customMode === 'EXTREME'
-                          ? 'border-blood bg-blood/10'
-                          : 'border-edge bg-smoke/50 hover:border-edge-light'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 mb-2">
-                      <span className="font-display text-lg tracking-wider text-blood-light">
-                        LAST MAN STANDING
-                      </span>
-                      {!config?.modes.EXTREME.enabled && (
-                        <span className="text-[10px] bg-steel/50 px-2 py-0.5 rounded-full font-mono uppercase text-ember">
-                          Soon
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-ash font-mono mb-2">6-50 PLAYERS</div>
-                    <div className="text-sm text-ember">
-                      {config?.modes.EXTREME.description || 'High stakes elimination. Multiple rounds until one survivor takes all.'}
-                    </div>
-                  </button>
-                </div>
+                <label htmlFor="seat-price" className="block text-sm font-medium text-chalk mb-3">Seat Price</label>
+                <div className="relative"><input id="seat-price" type="number" inputMode="decimal" min={minPrice} max={maxPrice} step="1" value={customPrice} onChange={e => setCustomPrice(e.target.value)} aria-describedby="price-limits" className="w-full px-4 py-3 pr-16 bg-smoke border border-edge rounded-xl text-chalk tabular-nums focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold" placeholder="Enter amount..." /><span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm text-gold">KAS</span></div>
+                <p id="price-limits" className="text-xs text-ash mt-2">{minPrice}–{formatKAS(maxPrice, 0)} KAS per player</p>
               </div>
-
-              {/* Player Count */}
-              {customMode === 'REGULAR' && (
-                <div>
-                  <label className="block text-xs font-mono text-ember uppercase tracking-wider mb-3">
-                    Players
-                  </label>
-                  <div className="flex gap-2">
-                    {[2, 3, 4, 5, 6].map(n => (
-                      <button
-                        key={n}
-                        onClick={() => { play('click'); setCustomPlayerCount(n) }}
-                        className={`flex-1 py-3 rounded-xl border-2 font-display text-lg transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2 focus-visible:ring-offset-noir ${
-                          customPlayerCount === n
-                            ? 'border-gold bg-gold/10 text-gold'
-                            : 'border-edge bg-smoke/50 text-ash hover:border-edge-light'
-                        }`}
-                      >
-                        {n}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Price Input */}
-              <div>
-                <label className="block text-xs font-mono text-ember uppercase tracking-wider mb-3">
-                  Seat Price
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    min={minPrice}
-                    step="1"
-                    value={customPrice}
-                    onChange={(e) => setCustomPrice(e.target.value)}
-                    className="w-full px-5 py-4 bg-smoke border border-edge rounded-xl text-chalk font-mono text-lg
-                      focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold
-                      placeholder:text-ember"
-                    placeholder="Enter amount..."
-                  />
-                  <div className="absolute right-4 top-1/2 -translate-y-1/2 flex items-center gap-2">
-                    <span className="text-gold font-display tracking-wider">KAS</span>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between mt-2 text-xs text-ember">
-                  <span>Minimum: {minPrice} KAS</span>
-                  <span>Maximum: {formatKAS(maxPrice, 0)} KAS</span>
-                </div>
-              </div>
-
-              {/* Pot Preview */}
-              <div className="border border-edge bg-smoke/50 rounded-xl p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-mono text-ember uppercase tracking-wider">Total Pot</span>
-                  <div className="flex items-baseline gap-2">
-                    <span className="font-display text-2xl text-gold">
-                      {formatKAS(parseFloat(customPrice) * customPlayerCount || 0, 0)}
-                    </span>
-                    <span className="text-sm text-ash">KAS</span>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between mt-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-mono text-ember uppercase tracking-wider">Survivor Wins</span>
-                    {(() => {
-                      const price = parseFloat(customPrice) || 0
-                      const wins = calculatePayouts(price, customPlayerCount, config?.houseCutPercent ?? 5, customPlayerCount - 1).perSurvivor
-                      const profit = price > 0 ? Math.round((wins - price) / price * 100) : 0
-                      return <span className="text-xs font-mono text-alive-light">+{profit}%</span>
-                    })()}
-                  </div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="font-display text-xl text-alive-light">
-                      {formatKAS(calculatePayouts(
-                        parseFloat(customPrice) || 0,
-                        customPlayerCount,
-                        config?.houseCutPercent ?? 5,
-                        customPlayerCount - 1
-                      ).perSurvivor, 1)}
-                    </span>
-                    <span className="text-sm text-ash">KAS</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Create Button */}
-              <Button
-                variant="primary"
-                size="lg"
-                fullWidth
-                loading={loading}
-                onClick={handleCreateCustomRoom}
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-                </svg>
-                <span>CREATE CHAMBER</span>
-              </Button>
-
-              {/* Warning */}
-              <div className="flex items-start gap-3 p-3 border border-blood/20 bg-blood/5 rounded-lg">
-                <svg className="w-4 h-4 text-blood-light flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-                </svg>
-                <p className="text-xs text-ash">
-                  <span className="text-blood-light font-medium">Remember:</span>{' '}
-                  Only play with funds you can afford to lose. The chamber shows no mercy.
-                </p>
-              </div>
-              </>
-              )}
+              <dl className="space-y-3 border-t border-edge pt-5 text-sm">
+                <div className="flex justify-between gap-3"><dt className="text-ash">Total Pot</dt><dd className="font-semibold text-chalk tabular-nums">{formatKAS(parseFloat(customPrice) * customPlayerCount || 0, 0)} KAS</dd></div>
+                <div className="flex justify-between gap-3"><dt className="text-ash">Estimated survivor payout*</dt><dd className="font-semibold text-gold tabular-nums">{formatKAS(calculatePayouts(parseFloat(customPrice) || 0, customPlayerCount, config.houseCutPercent, customPlayerCount - 1).perSurvivor, 1)} KAS</dd></div>
+              </dl>
+              <Button variant="primary" size="lg" fullWidth loading={loading} onClick={handleCreateCustomRoom}>CREATE CHAMBER</Button>
+              <p className="text-xs text-ember">*After the {config.houseCutPercent}% house fee, before network fees. Creating a room does not spend funds.</p>
             </CardContent>
           </Card>
         )}
+        <p className="text-xs text-ember text-center pb-3">Only play with funds you can afford to lose. 18+ only.</p>
       </div>
     </div>
   )

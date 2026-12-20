@@ -68,11 +68,11 @@ export function Header() {
 
   const handleDisconnect = () => {
     disconnect()
-    router.push('/')
+    if (!pathname.startsWith('/room/')) router.push('/')
   }
 
   return (
-    <header className="sticky top-0 z-40 bg-noir/95 border-b border-edge backdrop-blur-md">
+    <header className="sticky top-0 z-40 material-toolbar border-b border-edge/70">
       <div className="max-w-7xl mx-auto px-4 py-3">
         <div className="flex items-center justify-between">
           {/* Logo / Title */}
@@ -88,7 +88,7 @@ export function Header() {
                 <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-gold/80" />
               </div>
               <div className="hidden sm:block">
-                <h1 className="font-display text-xl tracking-wider leading-none">
+                <h1 className="font-brand text-xl tracking-wider leading-none">
                   <span className="text-gradient-gold">LUCKY</span>
                   <span className="text-chalk ml-1">CHAMBER</span>
                 </h1>

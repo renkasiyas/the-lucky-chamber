@@ -17,14 +17,14 @@ describe('Card', () => {
       const { container } = render(<Card>Content</Card>)
 
       const card = container.firstChild as HTMLElement
-      expect(card).toHaveClass('bg-noir/80', 'border-edge')
+      expect(card).toHaveClass('bg-noir', 'border-edge')
     })
 
     it('applies elevated variant styling', () => {
       const { container } = render(<Card variant="elevated">Content</Card>)
 
       const card = container.firstChild as HTMLElement
-      expect(card).toHaveClass('bg-noir/90', 'border-edge-light', 'shadow-lg')
+      expect(card).toHaveClass('bg-noir', 'border-edge-light', 'shadow-sm')
     })
 
     it('applies danger variant styling', () => {
@@ -54,7 +54,7 @@ describe('Card', () => {
       const { container } = render(<Card>Content</Card>)
 
       const card = container.firstChild as HTMLElement
-      expect(card).toHaveClass('border', 'rounded-xl', 'backdrop-blur-sm')
+      expect(card).toHaveClass('border', 'rounded-2xl')
     })
   })
 

@@ -3,7 +3,7 @@
 
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useRef, useId } from 'react'
 import Image from 'next/image'
 import { Button } from './ui/Button'
 
@@ -16,16 +16,31 @@ interface WalletSelectionModalProps {
 const KASANOVA_DEEPLINK = process.env.NEXT_PUBLIC_KASANOVA_DEEPLINK || 'https://dev-go.kasanova.app/theluckychamber'
 
 export function WalletSelectionModal({ isOpen, onClose }: WalletSelectionModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden'
-    } else {
-      document.body.style.overflow = ''
+    if (!isOpen) return
+    const previousFocus = document.activeElement as HTMLElement | null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const dialog = dialogRef.current!
+    const controls = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], [tabindex="0"]'))
+    controls()[0]?.focus()
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); onClose() }
+      if (event.key !== 'Tab') return
+      const elements = controls()
+      const first = elements[0], last = elements[elements.length - 1]
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
     }
+    document.addEventListener('keydown', onKey)
     return () => {
-      document.body.style.overflow = ''
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = previousOverflow
+      previousFocus?.focus()
     }
-  }, [isOpen])
+  }, [isOpen, onClose])
 
   if (!isOpen) return null
 
@@ -44,8 +59,8 @@ export function WalletSelectionModal({ isOpen, onClose }: WalletSelectionModalPr
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-void/90 backdrop-blur-sm animate-fade-in"
       onClick={handleBackdropClick}
     >
-      <div className="w-full max-w-sm border border-edge bg-noir rounded-xl p-6 shadow-2xl animate-slide-up">
-        <h2 className="font-display text-xl tracking-wide text-chalk text-center mb-6">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} className="w-full max-w-sm max-h-[90dvh] overflow-y-auto border border-edge bg-noir rounded-2xl p-6 shadow-2xl animate-slide-up">
+        <h2 id={titleId} className="font-display text-xl tracking-wide text-chalk text-center mb-6">
           Connect Wallet
         </h2>
 

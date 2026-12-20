@@ -2,7 +2,7 @@
 // ABOUTME: Tests mobile wallet selection, deeplink navigation, and body scroll locking
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import { WalletSelectionModal } from '../../components/WalletSelectionModal'
 
 describe('WalletSelectionModal', () => {
@@ -284,6 +284,26 @@ describe('WalletSelectionModal', () => {
   })
 
   describe('Accessibility', () => {
+    it('names the dialog, keeps keyboard focus inside, and restores focus on close', () => {
+      const trigger = document.createElement('button')
+      document.body.appendChild(trigger)
+      trigger.focus()
+      const { rerender } = render(<WalletSelectionModal isOpen={true} onClose={mockOnClose} />)
+      expect(screen.getByRole('dialog', { name: 'Connect Wallet' })).toHaveAttribute('aria-modal', 'true')
+      const first = screen.getByRole('button', { name: /Kasanova/ })
+      const last = screen.getByRole('button', { name: 'Cancel' })
+      expect(first).toHaveFocus()
+      fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
+      expect(last).toHaveFocus()
+      fireEvent.keyDown(document, { key: 'Tab' })
+      expect(first).toHaveFocus()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(mockOnClose).toHaveBeenCalledTimes(1)
+      rerender(<WalletSelectionModal isOpen={false} onClose={mockOnClose} />)
+      expect(trigger).toHaveFocus()
+      trigger.remove()
+    })
+
     it('uses semantic heading for title', () => {
       render(<WalletSelectionModal isOpen={true} onClose={mockOnClose} />)
 
