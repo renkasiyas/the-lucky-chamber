@@ -4,7 +4,7 @@
 'use client'
 
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import type { Room } from '../../../shared/index'
 import { formatKAS, calculatePayouts } from '../../lib/format'
 import { transactionIdFrom } from '../../lib/wallet-result'
@@ -30,7 +30,8 @@ export function GameFinishedOverlay({
 }: GameFinishedOverlayProps) {
   // Skip suspense phase - we already had the dramatic BANG! reveal in ChamberGame
   // Go straight to reveal to avoid "The chamber falls silent" after we just saw an explosion
-  const [phase, setPhase] = useState<'suspense' | 'intro' | 'reveal' | 'results'>('reveal')
+  const reducedMotion = useReducedMotion()
+  const [phase, setPhase] = useState<'suspense' | 'intro' | 'reveal' | 'results'>(reducedMotion ? 'results' : 'reveal')
   const [showVerifier, setShowVerifier] = useState(false)
   const { play: playSound } = useSound()
   const resultsShownRef = useRef(false)
@@ -50,11 +51,11 @@ export function GameFinishedOverlay({
 
   // Generate confetti pieces once
   const confettiPieces = useMemo(() =>
-    Array.from({ length: 80 }).map((_, i) => ({
+    Array.from({ length: 24 }).map((_, i) => ({
       id: i,
       left: Math.random() * 100,
       size: 4 + Math.random() * 8,
-      color: ['#D4AF37', '#10B981', '#F59E0B', '#3B82F6', '#EC4899', '#8B5CF6', '#FFD700'][i % 7],
+      color: ['#D4AF37', '#E5C76B', '#F5F5F5'][i % 3],
       isCircle: Math.random() > 0.5,
       duration: 3 + Math.random() * 4,
       delay: Math.random() * 2,
@@ -128,7 +129,7 @@ export function GameFinishedOverlay({
       />
 
       {/* Animated light rays for winners */}
-      {iAmSurvivor && phase === 'results' && (
+      {!reducedMotion && iAmSurvivor && phase === 'results' && (
         <div className="absolute inset-0 overflow-hidden pointer-events-none">
           {[...Array(8)].map((_, i) => (
             <motion.div
@@ -148,7 +149,7 @@ export function GameFinishedOverlay({
       )}
 
       {/* Confetti */}
-      {iAmSurvivor && phase === 'results' && (
+      {!reducedMotion && iAmSurvivor && phase === 'results' && (
         <div className="absolute inset-0 pointer-events-none overflow-hidden">
           {confettiPieces.map((piece) => (
             <motion.div
@@ -195,7 +196,7 @@ export function GameFinishedOverlay({
       )}
 
       {/* Main content area - scrollable, stops ABOVE the fixed buttons */}
-      <div className="absolute inset-0 bottom-[200px] overflow-y-auto pointer-events-auto" style={{ WebkitOverflowScrolling: 'touch' }}>
+      <div className="absolute inset-0 bottom-[calc(200px+env(safe-area-inset-bottom))] overflow-y-auto pointer-events-auto" style={{ WebkitOverflowScrolling: 'touch' }}>
         <div className="min-h-full flex flex-col justify-center px-4 py-16">
           <div className="w-full max-w-lg mx-auto">
             <AnimatePresence mode="wait">
@@ -417,9 +418,9 @@ export function GameFinishedOverlay({
       </div>
 
       {/* FIXED ACTION BUTTONS - Always on top, outside scroll container */}
-      {phase === 'results' && !showVerifier && (
+      {!showVerifier && (
         <div
-          className="fixed bottom-0 left-0 right-0 z-[100] bg-gradient-to-t from-void via-void to-transparent pt-8 pb-6 px-4"
+          className="fixed bottom-0 left-0 right-0 z-[100] bg-gradient-to-t from-void via-void to-transparent pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] px-4"
           style={{ pointerEvents: 'auto' }}
         >
           <div className="max-w-lg mx-auto space-y-3">

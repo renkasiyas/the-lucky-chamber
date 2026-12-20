@@ -115,6 +115,8 @@ describe('WSServer', () => {
       depositAddress: 'kaspatest:addr',
     })
 
+    vi.mocked(roomManager.leaveRoom).mockResolvedValue(true)
+
     // Use random port for parallel test execution
     port = 9000 + Math.floor(Math.random() * 1000)
     wsServer = new WSServer(port)
@@ -389,7 +391,7 @@ describe('WSServer', () => {
     })
 
     it('should handle LEAVE_ROOM event using stored wallet address', async () => {
-      const { ws } = await connectAndCapture()
+      const { ws, messages } = await connectAndCapture()
 
       // Join first
       ws.send(JSON.stringify({
@@ -407,13 +409,23 @@ describe('WSServer', () => {
 
       // Security: Should use stored wallet address, not the one from payload
       expect(roomManager.leaveRoom).toHaveBeenCalledWith('test-room-id', 'kaspatest:wallet1')
+      expect(messages).toContainEqual({ event: WSEvent.ROOM_LEFT, payload: { roomId: 'test-room-id' } })
 
       ws.close()
     })
 
-    it('should send error when leaveRoom fails', async () => {
-      vi.mocked(roomManager.leaveRoom).mockRejectedValueOnce(new Error('Leave failed'))
+    it('does not acknowledge leaving when the funded game keeps the seat', async () => {
+      vi.mocked(roomManager.leaveRoom).mockResolvedValueOnce(false)
+      const { ws, messages } = await connectAndCapture()
+      ws.send(JSON.stringify({ event: WSEvent.JOIN_ROOM, payload: { roomId: 'test-room-id', walletAddress: 'kaspatest:wallet1' } }))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      ws.send(JSON.stringify({ event: WSEvent.LEAVE_ROOM, payload: { roomId: 'test-room-id' } }))
+      await vi.waitFor(() => expect(messages.some(m => m.event === WSEvent.ERROR && m.payload.message.includes('already funded'))).toBe(true))
+      expect(messages.some(m => m.event === WSEvent.ROOM_LEFT)).toBe(false)
+      ws.close()
+    })
 
+    it('should send error when leaveRoom fails', async () => {
       const { ws } = await connectAndCapture()
 
       // Join room first
@@ -423,6 +435,7 @@ describe('WSServer', () => {
       }))
       await new Promise(resolve => setTimeout(resolve, 50))
 
+      vi.mocked(roomManager.leaveRoom).mockRejectedValueOnce(new Error('Leave failed'))
       // Try to leave and expect error
       ws.send(JSON.stringify({
         event: WSEvent.LEAVE_ROOM,

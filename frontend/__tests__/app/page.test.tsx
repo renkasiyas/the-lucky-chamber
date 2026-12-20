@@ -62,8 +62,8 @@ describe('Home (Landing Page)', () => {
       const title1 = screen.getByText('THE LUCKY')
       const title2 = screen.getByText('CHAMBER')
 
-      expect(title1.tagName).toBe('H1')
-      expect(title2.tagName).toBe('H1')
+      expect(title1.closest('h1')).toBe(title2.closest('h1'))
+      expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     })
   })
 
@@ -159,17 +159,17 @@ describe('Home (Landing Page)', () => {
   })
 
   describe('Rules Section', () => {
-    it('renders "THE RULES" heading', () => {
+    it('renders "How it works" heading', () => {
       render(<Home />)
 
-      expect(screen.getByText('THE RULES')).toBeInTheDocument()
+      expect(screen.getByText('How it works')).toBeInTheDocument()
     })
 
-    it('displays all 4 rule steps', () => {
+    it('displays all 5 rule steps', () => {
       render(<Home />)
 
       expect(screen.getByText('Connect your wallet')).toBeInTheDocument()
-      expect(screen.getByText('Join a table — 6 players, equal stakes')).toBeInTheDocument()
+      expect(screen.getByText('Find a match or invite friends. Equal stakes.')).toBeInTheDocument()
       expect(screen.getByText('The chamber spins. One falls.')).toBeInTheDocument()
       expect(screen.getByText('Survivors split the pot')).toBeInTheDocument()
       expect(screen.getByText('Stay online. Miss your own shot and you lose.')).toBeInTheDocument()
@@ -187,7 +187,7 @@ describe('Home (Landing Page)', () => {
     it('uses heading tag for rules title', () => {
       render(<Home />)
 
-      const heading = screen.getByText('THE RULES')
+      const heading = screen.getByText('How it works')
       expect(heading.tagName).toBe('H3')
     })
   })
@@ -273,7 +273,7 @@ describe('Home (Landing Page)', () => {
       const { container } = render(<Home />)
 
       // Get the parent of the inline-block div (which contains animate-fade-in)
-      const hero = screen.getByText('THE LUCKY').closest('div')?.parentElement
+      const hero = screen.getByText('THE LUCKY').closest('div')
       expect(hero).toHaveClass('animate-fade-in')
     })
 

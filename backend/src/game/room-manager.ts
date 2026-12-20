@@ -425,7 +425,7 @@ export class RoomManager {
    * - FUNDING: abort room and refund everyone (deposits may be in flight)
    * - PLAYING: mark them as dead (forfeit)
    */
-  async leaveRoom(roomId: string, walletAddress: string): Promise<void> {
+  async leaveRoom(roomId: string, walletAddress: string): Promise<boolean> {
     const room = store.getRoom(roomId)
     if (!room) throw new Error('Room not found')
 
@@ -437,19 +437,19 @@ export class RoomManager {
       store.deleteSeat(roomId, seatIndex)
       store.reindexSeats(roomId)
       logUserAction('Player left room during LOBBY', walletAddress, { roomId })
-      return
+      return true
     }
 
     if (room.state === RoomState.FUNDING) {
       // FUNDING: deposits may be in flight, abort room and refund everyone
       logUserAction('Player left during FUNDING, aborting room', walletAddress, { roomId })
       await this.abortRoom(roomId)
-      return
+      return store.getRoom(roomId)?.state === RoomState.ABORTED
     }
 
     if (room.state === RoomState.PLAYING && this.covenant) {
       // Leaving cannot change a covenant game: a player who is gone when it is their turn to shoot loses.
-      return
+      return false
     }
 
     if (room.state === RoomState.PLAYING) {
@@ -459,7 +459,7 @@ export class RoomManager {
       const seat = room.seats[seatIndex]
       if (!seat || !seat.alive) {
         // Already dead or not found, nothing to do
-        return
+        return true
       }
       store.updateSeat(roomId, seat.index, { alive: false })
       logUserAction('Player forfeited during game', walletAddress, { roomId, seatIndex: seat.index })
@@ -479,7 +479,7 @@ export class RoomManager {
         pending.resolveWait()
       }
       // Game loop will check win condition on next iteration
-      return
+      return true
     }
 
     // LOCKED or SETTLED - can't leave

@@ -3,6 +3,7 @@
 
 'use client'
 
+import { MotionConfig } from 'framer-motion'
 import { ReactNode } from 'react'
 import { usePathname } from 'next/navigation'
 import { Header } from '../components/Header'
@@ -16,6 +17,7 @@ export function ClientLayout({ children }: { children: ReactNode }) {
   const showHeader = pathname !== '/'
 
   return (
+    <MotionConfig reducedMotion="user">
     <ErrorBoundary>
       <SoundProvider>
         <KaswareProvider>
@@ -23,7 +25,7 @@ export function ClientLayout({ children }: { children: ReactNode }) {
             {showHeader && <Header />}
             <main className="flex-1">{children}</main>
             <footer className="w-full py-4 text-center border-t border-edge/30 bg-noir/50 mt-auto">
-              <p className="text-ash/60 text-xs font-mono">
+              <p className="text-ash text-xs font-mono">
                 Made with <span className="text-blood-light">&lt;3</span> by{' '}
                 <a
                   href="https://kasanova.app"
@@ -40,5 +42,6 @@ export function ClientLayout({ children }: { children: ReactNode }) {
         </KaswareProvider>
       </SoundProvider>
     </ErrorBoundary>
+    </MotionConfig>
   )
 }
