@@ -156,7 +156,7 @@ describe('useSound', () => {
     expect(audioInstances[0].play).toHaveBeenCalled()
   })
 
-  it('queues play when sound not yet loaded', () => {
+  it('does not queue a stale cue while sound is still loading', () => {
     const { result } = renderHook(() => useSound(), { wrapper })
 
     // Don't mark as loaded, try to play
@@ -169,8 +169,8 @@ describe('useSound', () => {
     const canplayCalls = clickAudio.addEventListener.mock.calls
       .filter(call => call[0] === 'canplaythrough')
 
-    // Should have at least 2 calls: one for preload, one for pending play
-    expect(canplayCalls.length).toBeGreaterThanOrEqual(2)
+    // Only the preload listener remains; no delayed cue is registered.
+    expect(canplayCalls).toHaveLength(1)
   })
 
   it('resets currentTime and sets loop option', () => {
