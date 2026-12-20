@@ -858,6 +858,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
               size="lg"
               fullWidth
               loading={joining}
+              disabled={!ws.connected || leaving}
               onClick={joinRoom}
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
