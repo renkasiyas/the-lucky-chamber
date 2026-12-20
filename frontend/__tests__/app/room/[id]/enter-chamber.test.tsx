@@ -208,6 +208,7 @@ describe('Enter Chamber', () => {
       const kasware = signer()
       mockUseKasware.mockReturnValue(kasware)
       await enterChamber()
+      expect(screen.getByText('Players').parentElement).toHaveTextContent('1/2')
       onSend = () => {}
       await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /leave room/i })) })
       expect(messages('leave_room')).toEqual([{ event: 'leave_room', payload: { roomId: ROOM_ID } }])

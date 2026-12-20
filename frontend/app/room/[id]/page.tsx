@@ -800,7 +800,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
               <div className="bg-smoke/50 border border-edge p-2 md:p-4 rounded-lg md:rounded-xl">
                 <span className="text-[8px] md:text-[10px] font-mono text-ember uppercase tracking-wider block mb-0.5 md:mb-1">Players</span>
                 <span className="font-display text-base md:text-xl text-chalk">
-                  {room.seats.filter(s => s.confirmed).length}
+                  {room.seats.filter(s => s.walletAddress).length}
                 </span>
                 <span className="text-[10px] md:text-xs text-ash">/{room.maxPlayers}</span>
               </div>
@@ -858,6 +858,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
               size="lg"
               fullWidth
               loading={joining}
+              disabled={!ws.connected || leaving}
               onClick={joinRoom}
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -875,7 +876,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
               <div className="flex flex-col items-center gap-2">
                 <div className="flex items-center gap-3">
                   <div className="w-4 h-4 border-2 border-gold border-t-transparent rounded-full animate-spin" />
-                  <p className="text-gold font-mono text-sm uppercase tracking-wider">
+                  <p className="text-gold font-medium text-sm">
                     Waiting for blockchain confirmation...
                   </p>
                 </div>
@@ -911,7 +912,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                   <>
                     <div className="flex items-center gap-3">
                       <div className="w-4 h-4 border-2 border-gold border-t-transparent rounded-full animate-spin" />
-                      <p className="text-gold font-mono text-sm uppercase tracking-wider">
+                      <p className="text-gold font-medium text-sm">
                         {COVENANT_PHASE_COPY[covenant.phase].title}
                       </p>
                     </div>
@@ -948,7 +949,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                   </>
                 ) : (
                   <>
-                    <p className="text-gold font-mono text-sm uppercase tracking-wider">
+                    <p className="text-gold font-medium text-sm">
                       You&apos;ve joined - now send your deposit
                     </p>
                     <p className="text-ash text-xs text-center">
@@ -974,7 +975,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
             <CardContent>
               <div className="flex items-center justify-center gap-3">
                 <div className="w-4 h-4 border-2 border-gold border-t-transparent rounded-full animate-spin" />
-                <p className="text-gold font-mono text-sm uppercase tracking-wider">
+                <p className="text-gold font-medium text-sm">
                   Processing...
                 </p>
               </div>
@@ -1010,7 +1011,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                   <svg className="w-5 h-5 text-gold animate-pulse" fill="currentColor" viewBox="0 0 20 20">
                     <path fillRule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clipRule="evenodd" />
                   </svg>
-                  <p className="text-gold font-mono text-sm uppercase tracking-wider">
+                  <p className="text-gold font-medium text-sm">
                     Chamber locked. Game starting...
                   </p>
                 </div>
