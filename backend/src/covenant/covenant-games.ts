@@ -69,7 +69,8 @@ export interface GameEvents {
   closed(roomId: string, result: NonNullable<CovenantState['result']>): void
 }
 
-const BOT_SPLIT_FEE = 300_000n
+// Fresh bank-funded bots keep about 2 KAS change; its storage mass needs more than 0.003 KAS.
+const BOT_SPLIT_FEE = 1_000_000n
 const COIN_WAIT_MS = 45_000
 const JOIN_GRACE_MS = 60_000
 /** How long a refused join must stay absent from the chain before the game is called off. */
