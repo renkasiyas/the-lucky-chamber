@@ -11,6 +11,7 @@ vi.hoisted(() => {
 
 import { CovenantGames, type CovenantGame, type GameSettings } from './covenant-games.js'
 import { createRequire } from 'module'
+import { BotBank } from '../bots/bot-bank.js'
 import { kaspaChain, type Chain, type Coin, type TxSpec } from './chain.js'
 import type { GameStore } from './game-store.js'
 import { addressFromP2sh } from '../../../shared/covenant/address.js'
@@ -202,6 +203,23 @@ describe('covenant games', () => {
     expect(chain.sent).toHaveLength(0)
     await players[1].act(games, chain, games.state('room')!)
     expect(chain.sent).toHaveLength(2)
+    expect(games.state('room')!.stage).toBe('signing')
+  })
+
+  it('covers the storage fee when fresh bank-funded bots split their entries', async () => {
+    const games = service()
+    const players = await seated(games, 1, 5)
+    for (const { coin } of chain.utxos.values()) coin.amount = BotBank.coinToPlay(STAKE, 6)
+    await players[0].act(games, chain, games.state('room')!)
+    expect(chain.sent).toHaveLength(5)
+    for (const tx of chain.sent) {
+      const input = tx.inputs[0].amount!
+      const values = tx.outputs.map((o) => o.value)
+      const storageMass = wasm.calculateStorageMass('testnet-10', [Number(input)], values.map(Number))
+      const fee = input - values.reduce((sum, value) => sum + value, 0n)
+      expect(fee).toBeGreaterThanOrEqual(storageMass * 100n)
+      expect(values[0]).toBe(seatInput(STAKE, 6))
+    }
     expect(games.state('room')!.stage).toBe('signing')
   })
 
