@@ -370,8 +370,13 @@ export class WSServer {
     }
 
     try {
-      await roomManager.leaveRoom(roomId, client.walletAddress)
+      const left = await roomManager.leaveRoom(roomId, client.walletAddress)
+      if (!left) {
+        this.sendError(ws, 'Your pot is already funded. Keep this room open until the game finishes.')
+        return
+      }
       client.subscribedRooms.delete(roomId)
+      this.send(ws, { event: WSEvent.ROOM_LEFT, payload: { roomId } })
       this.broadcastRoomUpdate(roomId)
     } catch (err: any) {
       this.send(ws, { event: 'error', payload: { message: err.message } })

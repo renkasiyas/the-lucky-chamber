@@ -26,7 +26,7 @@ vi.mock('../../../hooks/useKasware', () => ({
 
 vi.mock('../../../hooks/useWebSocket', () => ({
   useWebSocket: () => ({
-    connected: true,
+    connected: socketConnected,
     subscribe: mockWsSubscribe,
     send: mockWsSend,
   }),
@@ -53,11 +53,13 @@ vi.mock('../../../components/ui/Toast', async () => {
 global.fetch = vi.fn()
 
 let botsEnabled = false
+let socketConnected = true
 
 describe('LobbyPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     botsEnabled = false
+    socketConnected = true
     localStorage.clear()
 
     // Default: connected wallet
@@ -185,17 +187,40 @@ describe('LobbyPage', () => {
       })
     })
 
-    it('defaults to custom tab when customRoom is enabled', async () => {
+    it('defaults to Quick Match and keeps private rooms an explicit choice', async () => {
       render(<LobbyPage />)
+      await waitFor(() => expect(screen.getByRole('tab', { name: 'QUICK MATCH' })).toHaveAttribute('aria-selected', 'true'))
+      fireEvent.click(screen.getByRole('tab', { name: 'CREATE ROOM' }))
+      expect(screen.getByText('Bring your own players.')).toBeInTheDocument()
+      expect(screen.getByText(/Bots don’t join private rooms/)).toBeInTheDocument()
+      expect(screen.getByLabelText('Seat Price')).toHaveValue(10)
+    })
 
-      await waitFor(() => {
-        // CREATE ROOM should be the active tab (uses gradient classes)
-        const createRoomButton = screen.getByText('CREATE ROOM')
-        expect(createRoomButton.closest('button')).toHaveClass('from-gold')
-        // QUICK MATCH should not be active
-        const quickMatchButton = screen.getByText('QUICK MATCH')
-        expect(quickMatchButton.closest('button')).not.toHaveClass('from-gold')
-      })
+    it('waits for the server before confirming queue cancellation', async () => {
+      render(<LobbyPage />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'FIND MATCH' })).toBeEnabled())
+      fireEvent.click(screen.getByRole('button', { name: 'FIND MATCH' }))
+      fireEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+      expect(mockWsSend).toHaveBeenCalledWith('leave_queue', expect.any(Object))
+      expect(screen.getByRole('button', { name: 'Leaving queue…' })).toBeDisabled()
+      expect(mockToastInfo).not.toHaveBeenCalledWith('Left queue')
+      act(() => mockWsSubscribe.mock.calls.filter(([event]) => event === 'queue:left').at(-1)![1]({}))
+      expect(screen.getByRole('button', { name: 'FIND MATCH' })).toBeInTheDocument()
+      expect(mockToastInfo).toHaveBeenCalledWith('Left queue')
+    })
+
+    it('preserves cancellation intent across a lost connection', async () => {
+      const { rerender } = render(<LobbyPage />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'FIND MATCH' })).toBeEnabled())
+      fireEvent.click(screen.getByRole('button', { name: 'FIND MATCH' }))
+      fireEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+      socketConnected = false
+      rerender(<LobbyPage />)
+      mockWsSend.mockClear()
+      socketConnected = true
+      rerender(<LobbyPage />)
+      expect(mockWsSend).toHaveBeenCalledWith('leave_queue', expect.any(Object))
+      expect(mockWsSend).not.toHaveBeenCalledWith('join_queue', expect.any(Object))
     })
 
     it('handles config fetch failure gracefully', async () => {
@@ -398,8 +423,7 @@ describe('LobbyPage', () => {
       render(<LobbyPage />)
 
       await waitFor(() => {
-        expect(screen.getByText('GAME')).toBeInTheDocument()
-        expect(screen.getByText('LOBBY')).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'Choose your table.' })).toBeInTheDocument()
       })
     })
   })
@@ -409,7 +433,7 @@ describe('LobbyPage', () => {
       render(<LobbyPage />)
 
       await waitFor(() => {
-        const heading = screen.getByText('GAME')
+        const heading = screen.getByText('Choose your table.')
         expect(heading.closest('h1')).toBeInTheDocument()
       })
     })

@@ -98,11 +98,11 @@ function MissedShot({ state, mySeat }: { state: CovenantState | null; mySeat: nu
   )
 }
 
-function getStepFromState(state: string, isInRoom: boolean, isConfirmed: boolean): number {
+function getStepFromState(state: string, isInRoom: boolean, isConfirmed: boolean, rosterFull: boolean): number {
   if (state === 'SETTLED') return 5
   if (state === 'PLAYING') return 4
   if (state === 'LOCKED') return 3
-  if (state === 'FUNDING') return isConfirmed ? 3 : (isInRoom ? 3 : 2)
+  if (state === 'FUNDING') return isConfirmed || (isInRoom && rosterFull) ? 3 : 2
   if (state === 'LOBBY') return isInRoom ? 2 : 2
   return 1
 }
@@ -119,6 +119,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const [room, setRoom] = useState<Room | null>(null)
   const [loading, setLoading] = useState(true)
   const [joining, setJoining] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const [showGameFinished, setShowGameFinished] = useState(false)
   const [gameResultsSeen, setGameResultsSeen] = useState(false) // Tracks if results were revealed (doesn't reset on modal close)
   const [depositFailed, setDepositFailed] = useState(false)
@@ -146,7 +147,8 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const explorerUrl = process.env.NEXT_PUBLIC_EXPLORER_URL || 'https://kaspa.stream'
   const ws = useWebSocket(config.ws.url)
   const seated = !!address && !!room?.seats.some((s) => s.walletAddress === address)
-  const covenant = useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, signJoin })
+  const covenant = useCovenantSeat({ ws, roomId, address, room, seated: seated && !leaving, sendKaspa, signJoin })
+  const cancelLeaveRequest = useRef<(() => void) | null>(null)
 
   // Stable refs for use in websocket handlers (avoids infinite re-subscribe loop)
   const fetchRoomRef = useRef<() => Promise<Room | null>>(null!)
@@ -160,6 +162,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     return () => {
       unmounted.current = true
       clearTimeout(retryRoom.current)
+      cancelLeaveRequest.current?.()
     }
   }, [])
   const showRoom = useCallback((next: Room) => {
@@ -281,6 +284,48 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       unsubPayoutSent()
     }
   }, [ws.connected, ws.subscribe, ws.send, roomId, address, showRoom])
+
+  const leaveRoom = async () => {
+    if (!address || !room || leaving || joining || retryingDeposit || signedSeat.current) return
+    if (!config.deposit.covenant && (depositSent || room.seats.some(s => s.walletAddress === address && (s.confirmed || s.depositTxId)))) return
+    if (!ws.connected) {
+      toast.error('Reconnect to the room before leaving. Your seat has not been released.')
+      return
+    }
+    setLeaving(true)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let finished = false
+        let timer: ReturnType<typeof setTimeout>
+        const finish = (error?: string) => {
+          if (finished) return
+          finished = true
+          clearTimeout(timer)
+          unsubscribeLeft()
+          unsubscribeError()
+          cancelLeaveRequest.current = null
+          if (error) reject(new Error(error))
+          else resolve()
+        }
+        const unsubscribeLeft = ws.subscribe('room:left', (payload: { roomId: string }) => {
+          if (payload.roomId === roomId) finish()
+        })
+        const unsubscribeError = ws.subscribe('error', (payload: { message: string }) => finish(payload.message))
+        timer = setTimeout(() => finish('Could not confirm that you left. Please try again.'), 8000)
+        cancelLeaveRequest.current = () => finish('Room closed')
+        ws.send('leave_room', { roomId })
+      })
+      if (!unmounted.current) {
+        hasJoinedRef.current = false
+        toast.success('You left the room')
+        router.push('/lobby')
+      }
+    } catch (error) {
+      if (!unmounted.current) toast.error(error instanceof Error ? error.message : 'Could not leave the room')
+    } finally {
+      if (!unmounted.current) setLeaving(false)
+    }
+  }
 
   const joinRoom = async () => {
     if (!address || !room) return
@@ -659,6 +704,9 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
 
   const mySeat = room.seats.find((s) => s.walletAddress === address)
   const isInRoom = !!mySeat
+  const custodialDepositPending = !config.deposit.covenant && (retryingDeposit || depositSent || !!mySeat?.depositTxId || !!mySeat?.confirmed)
+  const canLeaveRoom = isInRoom && (room.state === 'LOBBY' || room.state === 'FUNDING') && !signedSeat.current && covenant.phase !== 'signed' && !custodialDepositPending
+  const walletRequestOpen = config.deposit.covenant && !covenant.error && (covenant.phase === 'wallet-coin' || covenant.phase === 'wallet-sign')
 
   // Unified UI state: prevents all UI elements from revealing game end before animation completes
   // On page refresh during SETTLED, we show SETTLED immediately (missed the live animation)
@@ -669,7 +717,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const uiRoomState = room.state === 'SETTLED' && !isUiSettled ? 'PLAYING' : room.state
 
   // Don't advance to step 5 (RESULT) until death animation completes
-  const rawStep = getStepFromState(room.state, isInRoom, mySeat?.confirmed || false)
+  const rawStep = getStepFromState(room.state, isInRoom, mySeat?.confirmed || false, room.seats.filter(s => s.walletAddress).length === room.maxPlayers)
   const currentStep = (rawStep === 5 && !isUiSettled) ? 4 : rawStep
   const confirmedCount = room.seats.filter(s => s.confirmed).length
   const survivors = room.seats.filter(s => s.alive)
@@ -681,7 +729,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   )
 
   return (
-    <div className="min-h-screen bg-void pt-16 md:pt-20 pb-4 md:pb-8">
+    <div className="min-h-screen bg-void flow-shell">
       {/* Background effects */}
       <div className="fixed inset-0 bg-gradient-to-b from-void via-noir to-void pointer-events-none" />
       {uiRoomState === 'PLAYING' && (
@@ -704,6 +752,26 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       )}
 
       <div className="relative z-10 max-w-4xl mx-auto px-3 md:px-4 space-y-3 md:space-y-6">
+        {canLeaveRoom && (
+          <nav aria-label="Room navigation" className="flex items-center justify-between gap-4">
+            <Button variant="ghost" onClick={leaveRoom} loading={leaving} disabled={joining || walletRequestOpen}>
+              <span aria-hidden="true">←</span>
+              {leaving ? 'Leaving room…' : 'Leave room'}
+            </Button>
+            <p className="text-xs text-ash text-right">
+              {walletRequestOpen ? 'Finish or decline the wallet request first.' : 'Return to the lobby'}
+            </p>
+          </nav>
+        )}
+        {(room.state === 'LOBBY' || room.state === 'FUNDING') && room.seats.filter(s => s.walletAddress).length < room.maxPlayers && (
+          <header className="space-y-2 py-2">
+            <p className="flow-eyebrow">Private room · invited players</p>
+            <h1 className="font-display text-3xl sm:text-4xl text-chalk">Waiting for players</h1>
+            <p className="flow-muted">{room.seats.filter(s => s.walletAddress).length} of {room.maxPlayers} seats taken. Share this room with your friends.</p>
+            <p className="text-sm text-ash">Bots join Quick Match only. You can leave this waiting room and choose Quick Match in the lobby.</p>
+          </header>
+        )}
+
         {/* Step Progress - hidden on mobile during gameplay to save space */}
         <div className={`animate-fade-in ${uiRoomState === 'PLAYING' ? 'hidden md:block' : ''}`}>
           <StepHeader currentStep={currentStep} />
@@ -892,7 +960,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                   variant={depositFailed ? "danger" : "primary"}
                   size="md"
                   loading={retryingDeposit}
-                  onClick={retryDeposit}
+                  onClick={retryDeposit} disabled={leaving}
                 >
                   {depositFailed ? 'Retry' : 'Send'} Deposit ({room.seatPrice} KAS)
                 </Button>

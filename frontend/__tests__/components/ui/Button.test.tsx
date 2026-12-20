@@ -42,13 +42,13 @@ describe('Button', () => {
     it('applies small size', () => {
       render(<Button size="sm">Small</Button>)
       const button = screen.getByRole('button')
-      expect(button).toHaveClass('px-3', 'py-1.5')
+      expect(button).toHaveClass('min-h-11')
     })
 
     it('applies medium size by default', () => {
       render(<Button>Medium</Button>)
       const button = screen.getByRole('button')
-      expect(button).toHaveClass('px-5', 'py-2.5')
+      expect(button).toHaveClass('min-h-12')
     })
 
     it('applies large size', () => {

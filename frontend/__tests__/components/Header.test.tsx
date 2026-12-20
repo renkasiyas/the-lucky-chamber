@@ -415,7 +415,7 @@ describe('Header', () => {
       const { container } = render(<Header />)
 
       const header = container.querySelector('header')
-      expect(header).toHaveClass('sticky', 'top-0', 'backdrop-blur-md')
+      expect(header).toHaveClass('sticky', 'top-0', 'material-toolbar')
     })
 
     it('has proper ARIA labels for icon buttons', () => {
