@@ -3,7 +3,7 @@
 
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import config from '../lib/config'
 
 interface UseKNSReturn {
@@ -14,63 +14,54 @@ interface UseKNSReturn {
 }
 
 // Cache for domain lookups to avoid repeated API calls
-const domainCache: Map<string, string | null> = new Map()
+const domainCache: Map<string, { domain: string | null; until: number }> = new Map()
 
 // Export for testing - allows tests to clear the cache
 export const __clearDomainCache = () => domainCache.clear()
 
 export function useKNS(address: string | null): UseKNSReturn {
-  const [domain, setDomain] = useState<string | null>(null)
+  const [result, setResult] = useState<{ address: string; domain: string | null } | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const generation = useRef(0)
 
   const fetchDomain = useCallback(async () => {
+    const request = ++generation.current
     if (!address) {
-      setDomain(null)
+      setResult(null)
       setLoading(false)
       return
     }
-
-    // Check cache first
-    if (domainCache.has(address)) {
-      setDomain(domainCache.get(address) || null)
+    const cached = domainCache.get(address)
+    if (cached && cached.until > Date.now()) {
+      setResult({ address, domain: cached.domain })
       setLoading(false)
       return
     }
-
     setLoading(true)
-    setError(null)
-
     try {
       const response = await fetch(`${config.api.baseUrl}/api/kns/${address}`)
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch KNS domain')
-      }
-
+      if (!response.ok) throw new Error('Profile unavailable')
       const data = await response.json()
-      const fetchedDomain = data.domain || null
-
-      // Cache the result
-      domainCache.set(address, fetchedDomain)
-      setDomain(fetchedDomain)
-    } catch (err) {
-      // Silently fail - domain resolution is optional
-      setDomain(null)
-      domainCache.set(address, null)
+      if (request !== generation.current) return
+      const domain = data.domain || null
+      domainCache.set(address, { domain, until: Date.now() + 60_000 })
+      setResult({ address, domain })
+    } catch {
+      if (request === generation.current) setResult(null)
     } finally {
-      setLoading(false)
+      if (request === generation.current) setLoading(false)
     }
   }, [address])
 
   useEffect(() => {
-    fetchDomain()
+    void fetchDomain()
+    return () => { generation.current++ }
   }, [fetchDomain])
 
   return {
-    domain,
+    domain: result?.address === address ? result.domain : null,
     loading,
-    error,
+    error: null,
     refetch: fetchDomain,
   }
 }

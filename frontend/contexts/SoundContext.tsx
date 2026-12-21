@@ -3,8 +3,8 @@
 
 import { createContext, useContext, useCallback, useEffect, useRef, useState, useMemo, ReactNode } from 'react'
 
-export type SoundName = 'click' | 'cock' | 'countdown' | 'cylinder-spin' | 'empty-click' | 'eliminated' | 'player-joined' | 'reload' | 'success' | 'win'
-const SOUNDS: SoundName[] = ['click', 'cock', 'countdown', 'cylinder-spin', 'empty-click', 'eliminated', 'player-joined', 'reload', 'success', 'win']
+export type SoundName = 'click' | 'cock' | 'countdown' | 'cylinder-spin' | 'empty-click' | 'impact' | 'eliminated' | 'player-joined' | 'reload' | 'success' | 'win'
+const SOUNDS: SoundName[] = ['click', 'cock', 'countdown', 'cylinder-spin', 'empty-click', 'impact', 'eliminated', 'player-joined', 'reload', 'success', 'win']
 const MUTE_KEY = 'lucky-chamber:sound-muted'
 type Voice = { source: AudioBufferSourceNode; gain: GainNode }
 interface SoundContextValue {

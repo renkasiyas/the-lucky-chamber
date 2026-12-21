@@ -99,6 +99,6 @@ describe('Live chamber timing', () => {
     await act(async () => rerender(<ChamberGame room={room({ rounds: [shot(0, 0, true)] })} myAddress="human" {...cb} />))
     unmount(); await advance(2000)
     expect(cb.onFinalDeathAnimationComplete).not.toHaveBeenCalled()
-    expect(stop).toHaveBeenCalledWith('eliminated')
+    expect(stop).not.toHaveBeenCalledWith('eliminated')
   })
 })

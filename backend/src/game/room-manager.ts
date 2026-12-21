@@ -388,7 +388,7 @@ export class RoomManager {
       if (profile.domain || profile.avatar) {
         // Check room still exists before updating (may have been aborted during async call)
         const room = store.getRoom(roomId)
-        if (!room) {
+        if (!room || !room.seats.some(s => s.index === seatIndex && s.walletAddress === walletAddress)) {
           logger.debug('Room no longer exists, skipping KNS profile update', { roomId, walletAddress })
           return
         }
@@ -724,6 +724,8 @@ export class RoomManager {
       try {
         const currentHeight = await kaspaClient.getCurrentBlockHeight()
         const current = Number(currentHeight)
+        const latest = store.getRoom(roomId)
+        if (!latest || latest.state !== RoomState.LOCKED || latest.settlementBlockHeight !== targetHeight) return
 
         logger.debug(`Waiting for settlement block`, { roomId, current, target: targetHeight })
 
@@ -731,8 +733,12 @@ export class RoomManager {
           logRoomEvent('Settlement block reached', roomId, { height: current })
           this.startGame(roomId)
         } else {
-          // Check again in 2 seconds
-          setTimeout(checkBlock, 2000)
+          if (config.covenantEnabled) {
+            this.wsServer?.broadcastToRoom(roomId, WSEvent.ROOM_UPDATE, {
+              room: { ...latest, confirmationHeight: current },
+            })
+          }
+          setTimeout(checkBlock, config.covenantEnabled ? 750 : 2000)
         }
       } catch (error) {
         logger.error(`Error checking block height for room`, { error, roomId })
@@ -835,7 +841,7 @@ export class RoomManager {
       const shot = await games.fire(roomId, roundIndex + 1)
       if (!shot) return // closed by a refund; handleCovenantClosed has told everyone
       this.recordShot(roomId, shooter.index, roundIndex, shot.died, shot.randomness)
-      await new Promise((resolve) => setTimeout(resolve, 1500))
+      await new Promise((resolve) => setTimeout(resolve, shot.died ? 950 : 800))
       if (shot.died) break
     }
     this.pendingGames.delete(roomId)

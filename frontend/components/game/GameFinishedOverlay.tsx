@@ -65,11 +65,11 @@ export function GameFinishedOverlay({ room, myAddress, explorerUrl, onDismiss, o
     document.addEventListener('keydown', key)
     if (!signalled.current) {
       signalled.current = true
-      stop('eliminated'); stop('cylinder-spin'); stop('cock')
+      stop('cylinder-spin'); stop('cock')
       if (won) play('win', { volume: .65 })
       callbacks.current.onResultsShown?.()
     }
-    return () => { document.removeEventListener('keydown', key); document.body.style.overflow = overflow; previousFocus?.focus(); stop('win') }
+    return () => { document.removeEventListener('keydown', key); document.body.style.overflow = overflow; previousFocus?.focus() }
     // One lifecycle per result, even as the payout transaction arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mounted, play, stop])

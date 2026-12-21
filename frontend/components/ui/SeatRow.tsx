@@ -8,6 +8,8 @@ type SeatStatus = 'empty' | 'joined' | 'deposited' | 'confirmed' | 'alive' | 'de
 interface SeatRowProps {
   index: number
   address?: string | null
+  domain?: string | null
+  avatar?: string | null
   status: SeatStatus
   isYou?: boolean
   isBot?: boolean
@@ -66,14 +68,9 @@ const statusConfig: Record<SeatStatus, {
   },
 }
 
-function truncateAddress(address: string): string {
-  if (address.length <= 16) return address
-  return `${address.slice(0, 8)}...${address.slice(-6)}`
-}
-
 export function SeatRow({
   index,
-  address,
+  address, domain, avatar,
   status,
   isYou = false,
   isBot = false,
@@ -101,7 +98,9 @@ export function SeatRow({
           bg-gradient-to-br from-gunmetal to-noir
           border-2 ${status === 'dead' ? 'border-blood/50' : 'border-edge-light'}
         `}>
-          {/* Inner circle - bullet/empty */}
+          {avatar && <img key={avatar} src={avatar} alt="" referrerPolicy="no-referrer"
+            onError={e => { e.currentTarget.hidden = true }}
+            className="absolute inset-0 h-10 w-10 rounded-full object-cover" />}
           <div className={`
             w-5 h-5 rounded-full
             ${status === 'dead'
@@ -124,11 +123,11 @@ export function SeatRow({
           <div className="flex items-center gap-2">
             <span
               className={`
-                font-mono text-xs sm:text-sm ${status === 'dead' ? 'line-through' : ''}
+                min-w-0 truncate font-mono text-xs sm:text-sm ${status === 'dead' ? 'line-through' : ''}
                 ${config.text}
               `.trim().replace(/\s+/g, ' ')}
             >
-              {truncateAddress(address)}
+              <bdi title={address}>{domain || (address.length <= 16 ? address : address.slice(-8))}</bdi>
             </span>
             {isYou && (
               <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase bg-gold text-void rounded">

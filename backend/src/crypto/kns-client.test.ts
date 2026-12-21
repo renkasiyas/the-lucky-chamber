@@ -24,61 +24,43 @@ describe('KNSClient', () => {
   })
 
   describe('getAddressProfile', () => {
-    it('should return profile with domain and avatar', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ domain: 'test.kas', avatar: 'https://avatar.url/img.png' }),
-      })
-
-      const profile = await knsClient.getAddressProfile('kaspatest:wallet1')
-
-      expect(profile.domain).toBe('test.kas')
-      expect(profile.avatar).toBe('https://avatar.url/img.png')
+    it('uses the primary domain belonging to this wallet', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({
+        data: { ownerAddress: 'kaspatest:wallet1', domain: { fullName: 'primary.kas' } }
+      }) })
+      expect((await knsClient.getAddressProfile('kaspatest:wallet1')).domain).toBe('primary.kas')
+      expect(mockFetch).toHaveBeenCalledTimes(1)
     })
 
-    it('should return null values for 404 response', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-      })
-
-      const profile = await knsClient.getAddressProfile('kaspatest:noprofile')
-
-      expect(profile.domain).toBeNull()
-      expect(profile.avatar).toBeNull()
+    it('falls back to an owned domain, skipping unrelated assets', async () => {
+      const address = 'kaspa:other'
+      mockFetch.mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true, json: async () => ({
+        data: { assets: [{ owner: 'another', asset: 'wrong.kas', isDomain: true },
+          { owner: address, asset: 'right.k', isDomain: true }] }
+      }) })
+      expect((await knsClient.getAddressProfile(address)).domain).toBe('right.k')
     })
 
-    it('should return null values for API error', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-      })
-
-      const profile = await knsClient.getAddressProfile('kaspatest:error')
-
-      expect(profile.domain).toBeNull()
-      expect(profile.avatar).toBeNull()
+    it('uses the Kasanova thumbnail even without a domain', async () => {
+      vi.stubEnv('NETWORK', 'mainnet')
+      vi.stubEnv('KASANOVA_PROFILE_API_KEY', 'fixture')
+      try {
+        mockFetch.mockImplementation(async (url: string) => ({
+          ok: true, json: async () => url.endsWith('/lookup/') ? { user_id: 'viewer' }
+            : url.endsWith('/viewer/profile') ? { avatar_thumbnail_url: 'https://example.org/thumb.jpg' } : {}
+        }))
+        expect(await knsClient.getAddressProfile('kaspa:viewer')).toEqual({
+          domain: null, avatar: 'https://example.org/thumb.jpg'
+        })
+      } finally {
+        mockFetch.mockReset()
+        vi.unstubAllEnvs()
+      }
     })
 
-    it('should return null values on fetch error', async () => {
-      mockFetch.mockRejectedValueOnce(new Error('Network error'))
-
-      const profile = await knsClient.getAddressProfile('kaspatest:offline')
-
-      expect(profile.domain).toBeNull()
-      expect(profile.avatar).toBeNull()
-    })
-
-    it('should handle response with name instead of domain', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ name: 'altname.kas', avatar: null }),
-      })
-
-      const profile = await knsClient.getAddressProfile('kaspatest:altformat')
-
-      expect(profile.domain).toBe('altname.kas')
-      expect(profile.avatar).toBeNull()
+    it('leaves the checksum available when both lookups fail', async () => {
+      mockFetch.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+      expect(await knsClient.getAddressProfile('kaspatest:offline')).toEqual({ domain: null, avatar: null })
     })
   })
 

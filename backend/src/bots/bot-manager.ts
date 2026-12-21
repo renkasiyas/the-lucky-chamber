@@ -235,8 +235,8 @@ export class BotManager {
       logger.debug('Bot ready signal failed', { roomId, walletAddress, error: readyResult.error })
     }
 
-    // Auto-pull after a random delay (1-3 seconds) to feel more natural
-    const delay = 1000 + Math.random() * 2000
+    // Auto-pull after the chamber has aligned
+    const delay = 700 + Math.random() * 300
     setTimeout(() => {
       this.autoPullTrigger(roomId, walletAddress)
     }, delay)

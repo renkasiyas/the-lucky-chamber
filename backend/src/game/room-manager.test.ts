@@ -686,7 +686,7 @@ describe('RoomManager', () => {
         avatar: 'https://avatar.url/img.png',
       })
 
-      roomManager.joinRoom('test-room-1', 'kaspatest:wallet1')
+      mockRoom.seats.push(roomManager.joinRoom('test-room-1', 'kaspatest:wallet1').seat)
 
       // Allow async KNS fetch to complete
       await vi.advanceTimersByTimeAsync(100)
@@ -705,7 +705,7 @@ describe('RoomManager', () => {
         avatar: null,
       })
 
-      roomManager.joinRoom('test-room-1', 'kaspatest:wallet1')
+      mockRoom.seats.push(roomManager.joinRoom('test-room-1', 'kaspatest:wallet1').seat)
       await vi.advanceTimersByTimeAsync(100)
 
       expect(mockWsServer.broadcastToRoom).toHaveBeenCalledWith(

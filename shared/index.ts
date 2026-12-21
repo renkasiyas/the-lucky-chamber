@@ -60,6 +60,7 @@ export interface Room {
   updatedAt: number
   expiresAt: number
   depositAddress: string // Single address for all deposits
+  confirmationHeight?: number
   lockHeight: number | null // Kaspa block height when locked
   settlementBlockHeight: number | null
   settlementBlockHash: string | null // Block hash at settlementBlockHeight (for RNG verification)
