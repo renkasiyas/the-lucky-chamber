@@ -135,7 +135,7 @@ export default async function OGImage() {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#4ade80' }} />
-            Instant payouts
+            On-chain payouts
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#4ade80' }} />

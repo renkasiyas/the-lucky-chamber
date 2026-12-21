@@ -187,6 +187,7 @@ describe('useKNS', () => {
 
     // Change address
     rerender({ addr: address2 })
+    expect(result.current.domain).toBeNull()
 
     await waitFor(() => {
       expect(result.current.domain).toBe(domain2)

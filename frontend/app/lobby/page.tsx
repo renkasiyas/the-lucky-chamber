@@ -383,7 +383,7 @@ export default function LobbyPage() {
                   <span aria-hidden="true" className={`relative shrink-0 w-11 h-6 rounded-full transition-colors ${acceptBots ? 'bg-gold' : 'bg-gunmetal'}`}><span className={`absolute top-0.5 w-5 h-5 rounded-full shadow-sm transition-transform ${acceptBots ? 'bg-void translate-x-5' : 'bg-chalk translate-x-0.5'}`} /></span>
                 </button>
               )}
-              <p className="text-sm text-ash">{withBots ? `People get ${config.quickMatch.botsAfterSeconds} seconds to join. Then bots take the empty seats.` : `The room starts when ${config.quickMatch.minPlayers} players have joined.`}</p>
+              <p className="text-sm text-ash">{withBots ? config.quickMatch.botsAfterSeconds === 0 ? `Available bots fill empty seats in about ${config.quickMatch.lobbySeconds} seconds.` : `People get ${config.quickMatch.botsAfterSeconds} seconds to join. Then bots take the empty seats.` : `The room starts when ${config.quickMatch.minPlayers} players have joined.`}</p>
               {!inQueue ? (
                 <Button variant="primary" size="lg" fullWidth loading={loading || botsEnabled === null} disabled={!ws.connected} onClick={handleQuickMatch}>FIND MATCH</Button>
               ) : (

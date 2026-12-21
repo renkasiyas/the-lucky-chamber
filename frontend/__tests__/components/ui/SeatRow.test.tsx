@@ -26,7 +26,7 @@ describe('SeatRow', () => {
 
     expect(screen.getByText('1')).toBeInTheDocument()
     expect(screen.getByText('Joining')).toBeInTheDocument()
-    expect(screen.getByText('kaspa:qq...klmnop')).toBeInTheDocument() // Truncated address
+    expect(screen.getByText('ijklmnop')).toBeInTheDocument() // Truncated address
   })
 
   it('renders deposited status', () => {
@@ -57,15 +57,21 @@ describe('SeatRow', () => {
     expect(screen.getByText('Dead')).toBeInTheDocument()
 
     // Address should be present (even if dead)
-    const addressElement = screen.getByText('kaspa:qq...klmnop')
+    const addressElement = screen.getByText('ijklmnop')
     expect(addressElement).toBeInTheDocument()
   })
 
   it('truncates long addresses correctly', () => {
     render(<SeatRow index={0} address={mockAddress} status="confirmed" />)
 
-    // Should truncate to first 8 + ... + last 6
-    expect(screen.getByText('kaspa:qq...klmnop')).toBeInTheDocument()
+    // Kasanova shows the eight-character checksum
+    expect(screen.getByText('ijklmnop')).toBeInTheDocument()
+  })
+
+  it('shows the resolved name and Kasanova profile photo with the address available', () => {
+    render(<SeatRow index={1} address={mockAddress} status="alive" domain="player.k" avatar="https://example.com/a.jpg" />)
+    expect(screen.getByText('player.k')).toHaveAttribute('title', mockAddress)
+    expect(screen.getByAltText('')).toHaveAttribute('src', 'https://example.com/a.jpg')
   })
 
   it('does not truncate short addresses', () => {

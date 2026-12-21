@@ -5,7 +5,8 @@
 
 import { useKasware } from '../hooks/useKasware'
 import { Button } from './ui/Button'
-import { formatAddress, formatBalance } from '../lib/format'
+import { useKNS } from '../hooks/useKNS'
+import { formatBalance } from '../lib/format'
 import { WalletSelectionModal } from './WalletSelectionModal'
 
 export function WalletConnect() {
@@ -24,6 +25,7 @@ export function WalletConnect() {
     closeWalletModal,
   } = useKasware()
 
+  const { domain } = useKNS(address)
   if (connected && address) {
     return (
       <div className="border border-edge bg-noir/80 rounded-lg p-5 backdrop-blur-sm">
@@ -40,7 +42,7 @@ export function WalletConnect() {
             </div>
             <div>
               <div className="text-xs text-ash uppercase tracking-wide">Connected</div>
-              <div className="font-mono text-gold text-sm">{formatAddress(address)}</div>
+              <div className="font-mono text-gold text-sm">{domain || address.slice(-8)}</div>
             </div>
           </div>
           <Button variant="ghost" size="sm" onClick={disconnect}>

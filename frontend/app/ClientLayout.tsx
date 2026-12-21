@@ -14,12 +14,12 @@ import { ErrorBoundary } from '../components/ErrorBoundary'
 
 export function ClientLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname()
-  const showHeader = pathname !== '/'
+  const showHeader = pathname !== '/' && pathname !== '/how-to-play'
 
   return (
     <MotionConfig reducedMotion="user">
     <ErrorBoundary>
-      <SoundProvider>
+      {pathname === '/how-to-play' ? <main className="flex-1">{children}</main> : <SoundProvider>
         <KaswareProvider>
           <ToastProvider>
             {showHeader && <Header />}
@@ -40,7 +40,7 @@ export function ClientLayout({ children }: { children: ReactNode }) {
             <Toaster />
           </ToastProvider>
         </KaswareProvider>
-      </SoundProvider>
+      </SoundProvider>}
     </ErrorBoundary>
     </MotionConfig>
   )

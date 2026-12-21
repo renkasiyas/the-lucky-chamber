@@ -48,7 +48,7 @@ export function getGameConfig(): GameConfigType {
     logger.warn('Failed to load game config, using defaults')
     return {
       houseCutPercent: 5,
-      quickMatch: { enabled: true, seatPrice: 10, minPlayers: 6, maxPlayers: 6, timeoutSeconds: 60, lobbySeconds: 60, botsAfterSeconds: 45 },
+      quickMatch: { enabled: true, seatPrice: 10, minPlayers: 6, maxPlayers: 6, timeoutSeconds: 60, lobbySeconds: 5, botsAfterSeconds: 0 },
       customRoom: { enabled: true, minSeatPrice: 25, maxSeatPrice: 1000, minPlayers: 2, maxPlayers: 6, timeoutSeconds: 60 },
       modes: {
         REGULAR: { enabled: true, description: 'Classic 6-player Russian Roulette' },
