@@ -3,27 +3,29 @@
 
 import type { Metadata, Viewport } from 'next'
 
+import { site, indexable, homeTitle, description as SITE_DESCRIPTION } from './site'
+
 const SITE_NAME = 'The Lucky Chamber'
-const SITE_DESCRIPTION = 'Provably fair Russian Roulette on Kaspa. Six players enter, one falls. Survivors split the pot. On-chain stakes, instant payouts.'
-const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || 'https://theluckychamber.com'
+const BASE_URL = site.href
 
 export const metadata: Metadata = {
   title: {
-    default: SITE_NAME,
+    default: homeTitle,
     template: `%s | ${SITE_NAME}`,
   },
   description: SITE_DESCRIPTION,
+  robots: indexable ? undefined : { index: false, follow: true },
   metadataBase: new URL(BASE_URL),
   openGraph: {
     type: 'website',
     siteName: SITE_NAME,
-    title: SITE_NAME,
+    title: homeTitle,
     description: SITE_DESCRIPTION,
     url: BASE_URL,
   },
   twitter: {
     card: 'summary_large_image',
-    title: SITE_NAME,
+    title: homeTitle,
     description: SITE_DESCRIPTION,
   },
   icons: {
@@ -34,5 +36,5 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
+
 }

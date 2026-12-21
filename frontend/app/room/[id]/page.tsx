@@ -19,7 +19,7 @@ import { useToast } from '../../../components/ui/Toast'
 import { ChamberGame } from '../../../components/game/ChamberGame'
 import { GameFinishedOverlay } from '../../../components/game/GameFinishedOverlay'
 import type { Room, Seat } from '../../../../shared/index'
-import { formatKAS, calculatePayouts } from '../../../lib/format'
+import { formatKAS, formatKASPrecise, calculatePayouts } from '../../../lib/format'
 import { transactionIdFrom } from '../../../lib/wallet-result'
 import { acceptOffer, signedAddress, useCovenantSeat, type SeatPhase } from '../../../hooks/useCovenantSeat'
 import type { CovenantState } from '../../../../shared/covenant/protocol'
@@ -130,7 +130,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const [depositFailed, setDepositFailed] = useState(false)
   const [depositSent, setDepositSent] = useState(false)
   const [retryingDeposit, setRetryingDeposit] = useState(false)
-  const [lockCountdown, setLockCountdown] = useState<number | null>(null)
+
   const [fundingCountdown, setFundingCountdown] = useState<number | null>(null)
   // Visual dead seats - only updates AFTER death animation completes to prevent spoilers
   const [visuallyDeadSeats, setVisuallyDeadSeats] = useState<Set<number>>(new Set())
@@ -141,7 +141,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const [timerDeadline, setTimerDeadline] = useState<number | null>(null)
   const [timerTurnId, setTimerTurnId] = useState<number | null>(null)
   const prevRoomStateRef = useRef<string | null>(null)
-  const lockStartTimeRef = useRef<number | null>(null)
+
   const hasJoinedRef = useRef(false)
   const pendingVictoryRef = useRef(false) // True when waiting for death animation to complete
   const toast = useToast()
@@ -657,33 +657,9 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     }
   }, [room?.state, room?.expiresAt])
 
-  // Countdown timer for LOCKED state (awaiting settlement block)
   useEffect(() => {
-    if (!room) return
-
-    if (room.state === 'LOCKED') {
-      // Start countdown when entering LOCKED state
-      if (!lockStartTimeRef.current) {
-        lockStartTimeRef.current = Date.now()
-        // ~5 blocks at ~1 sec/block = ~5 seconds
-        setLockCountdown(5)
-        // Play reload sound when entering LOCKED (loading the chamber for RNG)
-        play('reload')
-      }
-
-      const interval = setInterval(() => {
-        const elapsed = (Date.now() - lockStartTimeRef.current!) / 1000
-        const remaining = Math.max(0, 5 - Math.floor(elapsed))
-        setLockCountdown(remaining)
-      }, 100)
-
-      return () => clearInterval(interval)
-    } else {
-      // Reset when leaving LOCKED state
-      lockStartTimeRef.current = null
-      setLockCountdown(null)
-    }
-  }, [room?.state])
+    if (room?.state === 'LOCKED') play('reload')
+  }, [room?.state, play])
 
   if ((initializing && !signedSeat.current) || loading) {
     return (
@@ -908,13 +884,21 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
             data-testid="covenant-funding-status"
           >
             <CardContent>
-              <div className="mb-4 border-b border-edge pb-4 text-sm text-ash space-y-1">
+              {!covenant.review && <div className="mb-4 border-b border-edge pb-4 text-sm text-ash space-y-1">
                 <p>Your stake: <strong className="text-chalk">{formatKAS(room.seatPrice, 2)} KAS</strong></p>
                 <p>Full table pot: <strong className="text-chalk">{formatKAS(room.seatPrice * room.maxPlayers, 2)} KAS</strong> from {room.maxPlayers} players.</p>
                 <p className="text-xs">The wallet shows the combined pot. You sign your own input, including its share of the joining fee.</p>
-              </div>
+              </div>}
               <div className="flex flex-col items-center gap-3" aria-live="polite">
-                {covenant.error ? (
+                {covenant.review ? (
+                  <div className="w-full space-y-3 text-center" role="region" aria-label="Review your share">
+                    <p className="text-sm text-ash">Your wallet input, including your share of the joining fee</p>
+                    <p className="text-2xl font-semibold text-gold">{formatKASPrecise(Number(covenant.review.input) / 1e8, 8)} KAS</p>
+                    <p className="text-sm">The wallet may show {formatKASPrecise(Number(covenant.review.pot) / 1e8, 8)} KAS under “External outputs”. That’s the whole table’s pot.</p>
+                    <p className="text-sm text-ash">Check “You sign” for input #{covenant.review.index} and the exact amount above. Close the wallet prompt if they differ.</p>
+                    <Button disabled={!ws.connected || leaving} onClick={covenant.continueToWallet}>Review in wallet</Button>
+                  </div>
+                ) : covenant.error ? (
                   <>
                     <p className="text-blood-light font-mono text-sm uppercase tracking-wider">Entry not complete</p>
                     <p className="text-ash text-xs text-center">{covenant.error}</p>
@@ -1026,37 +1010,16 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                     <path fillRule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clipRule="evenodd" />
                   </svg>
                   <p className="text-gold font-medium text-sm">
-                    Chamber locked. Game starting...
+                    Confirming the table
                   </p>
                 </div>
-                {lockCountdown !== null && (
-                  <div className="flex items-center gap-4">
-                    <div className="relative w-16 h-16">
-                      <svg className="w-16 h-16 -rotate-90" viewBox="0 0 36 36">
-                        <circle
-                          cx="18" cy="18" r="16"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          className="text-edge"
-                        />
-                        <circle
-                          cx="18" cy="18" r="16"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeDasharray={`${(lockCountdown / 5) * 100}, 100`}
-                          strokeLinecap="round"
-                          className="text-gold transition-all duration-100"
-                        />
-                      </svg>
-                      <span className="absolute inset-0 flex items-center justify-center font-display text-2xl text-gold">
-                        {lockCountdown}
-                      </span>
-                    </div>
-                    <span className="text-ash text-sm">
-                      {config.deposit.covenant ? 'until the first shot' : 'blocks until RNG anchor'}
-                    </span>
+                {room.lockHeight != null && room.settlementBlockHeight != null && (
+                  <div className="w-full text-center text-sm text-ash">
+                    <progress aria-label="Kaspa confirmation progress" className="w-full accent-gold"
+                      value={Math.max(0, (room.confirmationHeight ?? room.lockHeight) - room.lockHeight)}
+                      max={Math.max(1, room.settlementBlockHeight - room.lockHeight)} />
+                    <p>{config.deposit.covenant ? 'All seats funded. Waiting for Kaspa to confirm the pot.' : 'Waiting for the draw block.'}</p>
+                    <p>Keep this page open for your turn.</p>
                   </div>
                 )}
               </div>
@@ -1115,6 +1078,8 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                       key={seat?.index ?? displayIndex}
                       index={seatNumber}
                       address={seat?.walletAddress}
+                      domain={seat?.knsName}
+                      avatar={seat?.avatarUrl}
                       status={status}
                       isYou={isYou}
                       isBot={seat?.isBot}

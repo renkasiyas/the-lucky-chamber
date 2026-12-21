@@ -146,7 +146,8 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
   const sent = useRef(new Map<string, number>())
   const enabled = config.deposit.covenant
 
-  const step = useCallback(async (current: CovenantState) => {
+  const [review, setReview] = useState<{ joinId: string; address: string; input: string; pot: string; index: number } | null>(null)
+  const step = useCallback(async (current: CovenantState, approvedJoin?: string) => {
     if (!address || !room || !seated || busy.current) return
     busy.current = true
     const send = (event: string, key: string, payload: object) => {
@@ -165,6 +166,7 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         const coinTxid = await sendKaspa(address, Number(seatInput(BigInt(stake), seats)))
         saveRecord(roomId, address, { ...record, coinTxid })
         setPhase('coin-sent')
+        ws.send(COVENANT_SYNC, { roomId })
       } else if (action.kind === 'commit') {
         setPhase('coin-sent')
         send(COVENANT_COMMIT, 'commit', { hashes: action.hashes })
@@ -175,6 +177,13 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
           return
         }
         if (halted.current) return
+        if (!approvedJoin || approvedJoin !== current.joinId) {
+          const { stake, seats } = record.agreed!
+          setReview({ joinId: current.joinId!, address, input: seatInput(BigInt(stake), seats).toString(),
+            pot: (BigInt(stake) * BigInt(seats)).toString(), index: current.seats.findIndex(s => s.address === address) })
+          return
+        }
+        setReview(null)
         setPhase('checking-network')
         const refusal = rejectTerms(current, record, {
           address,
@@ -195,8 +204,10 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
         const pot = buildPot(record.terms!)
         const checks = await Promise.all([coinsAt([pot.pots[0].address]), independentDaaScore()]).catch(() => null)
         if (!checks || !potIsFunded(pot, current.potTxid!, checks[0], checks[1])) return
-        saveRecord(roomId, address, { ...record, potTxid: current.potTxid! })
-        ws.send(COVENANT_SYNC, { roomId })
+        const verified = { ...record, potTxid: current.potTxid! }
+        saveRecord(roomId, address, verified)
+        const next = nextAction(current, address, verified)
+        if (next.kind === 'open') send(COVENANT_OPEN, 'open', { number: next.number })
       } else if (action.kind === 'open') {
         send(COVENANT_OPEN, 'open', { number: action.number })
       } else if (action.kind === 'shoot') {
@@ -237,6 +248,15 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
       clearInterval(timer)
     }
   }, [enabled, ws.connected, ws.send, ws.subscribe, roomId, address, seated])
+
+  // Recheck only during the short interval before our opening. Keep the normal heartbeat for idle rooms.
+  const awaitingDepth = state?.stage === 'playing' && !!address &&
+    state.seats.some(s => s.address === address && !state.open.openings[s.index])
+  useEffect(() => {
+    if (!enabled || !ws.connected || !seated || !awaitingDepth) return
+    const timer = setInterval(() => ws.send(COVENANT_SYNC, { roomId }), 1200)
+    return () => clearInterval(timer)
+  }, [enabled, ws.connected, ws.send, roomId, seated, awaitingDepth])
 
   // Watch the pot through the public API, not the game server. If a player is reported missing although they were
   // here, or the server stops, the browser sends the transaction itself. Nothing the server says ends the watch.
@@ -318,5 +338,10 @@ export function useCovenantSeat({ ws, roomId, address, room, seated, sendKaspa, 
     ws.send(COVENANT_SYNC, { roomId })
   }, [ws.send, roomId])
 
-  return { state, phase, error, retry }
+  const pending = review && review.address === address && state?.stage === 'signing' &&
+    state.joinId === review.joinId && state.roomId === roomId && !error ? review : null
+  const continueToWallet = () => {
+    if (pending && state && ws.connected) void step(state, pending.joinId)
+  }
+  return { state, phase, error, retry, review: pending, continueToWallet }
 }

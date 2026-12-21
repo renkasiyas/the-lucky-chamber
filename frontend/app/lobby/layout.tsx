@@ -4,6 +4,7 @@
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = {
+  robots: { index: false, follow: false },
   title: 'Game Lobby',
   description: 'Find a match or create a custom room. Provably fair Russian Roulette on Kaspa.',
   openGraph: {

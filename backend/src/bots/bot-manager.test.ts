@@ -59,6 +59,23 @@ describe('BotManager', () => {
     await seconds(0)
   }
 
+  it('fills five seats in five seconds with the fast Quick Match settings', async () => {
+    const { getGameConfig } = await import('../config/game-config.js')
+    const settings = getGameConfig().quickMatch
+    // Use the shipped config with the actual scheduler.
+    const { getGameConfig: readConfig } = await vi.importActual<typeof import('../config/game-config.js')>('../config/game-config.js')
+    const { lobbySeconds, botsAfterSeconds } = readConfig().quickMatch
+    expect([lobbySeconds, botsAfterSeconds]).toEqual([5, 0])
+    await start()
+    join('a')
+    const spy = vi.spyOn(await import('../config/game-config.js'), 'getGameConfig')
+      .mockReturnValue({ quickMatch: { ...settings, lobbySeconds, botsAfterSeconds } } as ReturnType<typeof getGameConfig>)
+    try {
+      await seconds(5)
+      expect(rooms()).toBe(1)
+    } finally { spy.mockRestore() }
+  })
+
   it('gives people 45 seconds, then seats a bot every 3 seconds until the lobby is full at 60', async () => {
     await start()
     join('a')
