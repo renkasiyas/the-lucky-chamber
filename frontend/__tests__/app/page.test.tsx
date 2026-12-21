@@ -49,11 +49,11 @@ describe('Home (Landing Page)', () => {
       expect(screen.getByText('CHAMBER')).toBeInTheDocument()
     })
 
-    it('renders tagline with emphasis on Survive', () => {
+    it('identifies the game and network', () => {
       render(<Home />)
 
-      expect(screen.getByText(/Spin\. Pull\./)).toBeInTheDocument()
-      expect(screen.getByText('Survive.')).toBeInTheDocument()
+      expect(screen.getByText(/Multiplayer Russian roulette/)).toBeInTheDocument()
+      expect(screen.getByText('Kaspa')).toBeInTheDocument()
     })
 
     it('uses heading tags for title', () => {
@@ -188,7 +188,7 @@ describe('Home (Landing Page)', () => {
       render(<Home />)
 
       const heading = screen.getByText('How it works')
-      expect(heading.tagName).toBe('H3')
+      expect(heading.tagName).toBe('H2')
     })
   })
 
@@ -205,10 +205,10 @@ describe('Home (Landing Page)', () => {
       expect(screen.getByText('On-chain payouts')).toBeInTheDocument()
     })
 
-    it('displays "Open source" indicator', () => {
+    it('displays "Equal stakes" indicator', () => {
       render(<Home />)
 
-      expect(screen.getByText('Open source')).toBeInTheDocument()
+      expect(screen.getByText('Equal stakes')).toBeInTheDocument()
     })
 
     it('renders trust indicator dots', () => {
@@ -245,10 +245,10 @@ describe('Home (Landing Page)', () => {
   })
 
   describe('Layout and Styling', () => {
-    it('uses main tag as container', () => {
+    it('fills the page inside the layout landmark', () => {
       const { container } = render(<Home />)
 
-      const main = container.querySelector('main')
+      const main = container.querySelector('.min-h-screen')
       expect(main).toBeInTheDocument()
       expect(main).toHaveClass('min-h-screen')
     })
@@ -289,9 +289,9 @@ describe('Home (Landing Page)', () => {
     it('uses semantic HTML', () => {
       const { container } = render(<Home />)
 
-      expect(container.querySelector('main')).toBeInTheDocument()
+      expect(container.querySelector('.min-h-screen')).toBeInTheDocument()
       expect(container.querySelector('h1')).toBeInTheDocument()
-      expect(container.querySelector('h3')).toBeInTheDocument()
+      expect(container.querySelector('h2')).toBeInTheDocument()
       expect(container.querySelector('ul')).toBeInTheDocument()
     })
 

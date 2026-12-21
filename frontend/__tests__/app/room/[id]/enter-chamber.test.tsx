@@ -278,6 +278,10 @@ describe('Enter Chamber', () => {
 
       const next = signingState()
       await push(next)
+      expect(kasware.signJoin).not.toHaveBeenCalled()
+      expect(await screen.findByText('25.005 KAS')).toBeInTheDocument()
+      expect(screen.getByText(/50 KAS under/)).toBeInTheDocument()
+      fireEvent.click(screen.getByText('Review in wallet'))
       await waitFor(() => expect(messages('covenant:signed')).toHaveLength(1))
       const [json, index] = (kasware.signJoin as any).mock.calls[0]
       expect(index).toBe(0)
@@ -297,6 +301,7 @@ describe('Enter Chamber', () => {
       const kasware = signer()
       await reachSigning(kasware)
       await push(signingState(change))
+      fireEvent.click(await screen.findByText('Review in wallet'))
       expect(await screen.findByText(/Your entry was not signed/)).toBeInTheDocument()
       expect(kasware.signJoin).not.toHaveBeenCalled()
     })
@@ -305,6 +310,7 @@ describe('Enter Chamber', () => {
       await reachSigning(signer())
       const signing = signingState()
       await push(signing)
+      fireEvent.click(await screen.findByText('Review in wallet'))
       await waitFor(() => expect(record().terms).toBeTruthy())
       return { ...signing, stage: 'playing', potTxid: signing.joinId } as CovenantState
     }

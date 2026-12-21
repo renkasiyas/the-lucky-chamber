@@ -29,7 +29,7 @@ describe('Web Audio cue timing', () => {
     const { result, ctx } = await audio()
     act(() => result.current.play('empty-click', { volume: .5 }))
     expect(contexts).toHaveLength(1)
-    expect(ctx.decodeAudioData).toHaveBeenCalledTimes(10)
+    expect(ctx.decodeAudioData).toHaveBeenCalledTimes(11)
     expect(ctx.sources[0].start).toHaveBeenCalledExactlyOnceWith(10)
   })
   it('does not resurrect a stopped loop when mobile resume resolves later', async () => {

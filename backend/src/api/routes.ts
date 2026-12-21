@@ -1,6 +1,7 @@
 // ABOUTME: HTTP API routes for room management
 // ABOUTME: Provides REST endpoints for creating and querying rooms
 
+import { knsClient } from '../crypto/kns-client.js'
 import { Router, Request, Response } from 'express'
 import { z } from 'zod'
 import { roomManager } from '../game/room-manager.js'
@@ -19,6 +20,16 @@ const createRoomSchema = z.object({
 })
 
 export const router = Router()
+
+router.get('/kns/:address', async (req, res) => {
+  const address = req.params.address
+  if (!/^(kaspa|kaspatest):[a-z0-9]{60,70}$/.test(address) ||
+      address.startsWith('kaspatest:') !== (config.network === 'testnet-10')) {
+    res.status(400).json({ error: 'Invalid network or address' })
+    return
+  }
+  res.set('Cache-Control', 'public, max-age=60').json(await knsClient.getAddressProfile(address))
+})
 
 // Health check
 router.get('/health', (_req: Request, res: Response) => {

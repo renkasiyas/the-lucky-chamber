@@ -11,7 +11,7 @@ import { useKNS } from '../hooks/useKNS'
 import { useSound } from '../hooks/useSound'
 import { useToast } from './ui/Toast'
 import { Button } from './ui/Button'
-import { formatAddress, formatBalance } from '../lib/format'
+import { formatBalance } from '../lib/format'
 import config from '../lib/config'
 
 function getSectionName(pathname: string): string {
@@ -58,7 +58,7 @@ export function Header() {
       if (domain) {
         toast.success(`Welcome, ${domain}!`)
       } else {
-        toast.info(`Connected: ${formatAddress(address)}`)
+        toast.info(`Connected: ${address.slice(-8)}`)
       }
     }
     if (!connected) {
@@ -134,7 +134,7 @@ export function Header() {
                 <div className="hidden sm:flex flex-col items-end bg-smoke/50 border border-edge rounded-lg px-4 py-2">
                   <div className="flex items-center gap-2">
                     <span className={`font-mono text-sm ${domain ? 'text-gold font-semibold' : 'text-gold'}`}>
-                      {domain || formatAddress(address)}
+                      {domain || address.slice(-8)}
                     </span>
                     <div className="w-1.5 h-1.5 rounded-full bg-alive-light" />
                   </div>

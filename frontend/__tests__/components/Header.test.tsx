@@ -294,10 +294,10 @@ describe('Header', () => {
       })
     })
 
-    it('shows truncated address when connected', () => {
+    it('shows address checksum when connected', () => {
       render(<Header />)
 
-      expect(screen.getByText('kaspa:qq...klmnop')).toBeInTheDocument()
+      expect(screen.getByText('ijklmnop')).toBeInTheDocument()
     })
 
     it('shows balance', () => {
@@ -360,7 +360,7 @@ describe('Header', () => {
       render(<Header />)
 
       expect(screen.getByText('alice.kas')).toBeInTheDocument()
-      expect(screen.queryByText('kaspa:qq...klmnop')).not.toBeInTheDocument()
+      expect(screen.queryByText('ijklmnop')).not.toBeInTheDocument()
     })
 
     it('shows welcome toast with KNS domain on connect', async () => {
@@ -382,7 +382,7 @@ describe('Header', () => {
       render(<Header />)
 
       await waitFor(() => {
-        expect(mockToastInfo).toHaveBeenCalledWith(`Connected: kaspa:qq...klmnop`)
+        expect(mockToastInfo).toHaveBeenCalledWith(`Connected: ijklmnop`)
       })
     })
   })

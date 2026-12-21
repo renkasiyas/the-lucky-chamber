@@ -149,7 +149,7 @@ describe('WalletConnect', () => {
       render(<WalletConnect />)
 
       expect(screen.getByText('Connected')).toBeInTheDocument()
-      expect(screen.getByText('kaspa:qq...klmnop')).toBeInTheDocument()
+      expect(screen.getByText('ijklmnop')).toBeInTheDocument()
     })
 
     it('displays balance when connected', () => {

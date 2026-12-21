@@ -98,7 +98,7 @@ export class CovenantGames {
     private store: GameStore,
     private settings: GameSettings,
     private events: GameEvents,
-    private pollMs = 3000
+    private pollMs = 750
   ) {}
 
   // ── lifecycle ──────────────────────────────────────────────────────────────
@@ -498,7 +498,7 @@ export class CovenantGames {
       // A lost reply is possible, so only the chain decides; the watcher calls the game off if no pot appears.
     }
     // Wait for the pot itself: opening numbers on an unconfirmed join would let a loser respend their entry.
-    for (let tries = 0; tries < 10; tries++) {
+    for (let tries = 0; tries < 40; tries++) {
       if (await this.potExists(game).catch(() => false)) return this.markFunded(game)
       await sleep(this.pollMs)
     }

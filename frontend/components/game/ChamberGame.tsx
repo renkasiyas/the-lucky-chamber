@@ -72,7 +72,7 @@ export function ChamberGame({ room, myAddress, onPullTrigger, onReadyForTurn, on
       presentationGeneration.current++
       timers.current.forEach(clearTimeout)
       barrel.stop(); pointer.stop(); hammer.stop()
-      stop('cylinder-spin'); stop('cock'); stop('countdown'); stop('eliminated'); stop('empty-click')
+      stop('cylinder-spin'); stop('cock'); stop('countdown'); stop('empty-click')
     }
   }, [barrel, pointer, hammer, stop])
 
@@ -121,7 +121,8 @@ export function ChamberGame({ room, myAddress, onPullTrigger, onReadyForTurn, on
       if (next.shooterSeatIndex === mine?.index) setAwaitingShot(false)
       setOutcome({ died: next.died, shooter: next.shooterSeatIndex, index: next.index, slot })
       setDisplayedRound(next.index + 1)
-      play(next.died ? 'eliminated' : 'empty-click', { volume: next.died ? .75 : .58 })
+      const hit = next.shooterSeatIndex === mine?.index ? 'eliminated' : 'impact'
+      play(next.died ? hit : 'empty-click', { volume: next.died ? .75 : .58 })
       if (!revealed.current.has(next.index)) {
         revealed.current.add(next.index)
         callbacks.current.onRoundRevealed?.(next.index)
@@ -129,7 +130,7 @@ export function ChamberGame({ room, myAddress, onPullTrigger, onReadyForTurn, on
       if (next.died) setDead(previous => new Set([...previous, next.shooterSeatIndex]))
       const timer = setTimeout(() => {
         if (!mounted.current || presentationGeneration.current !== presentation) return
-        stop(next.died ? 'eliminated' : 'empty-click')
+        if (!next.died) stop('empty-click')
         processing.current = false
         setOutcome(null)
         setCueVersion(value => value + 1)
